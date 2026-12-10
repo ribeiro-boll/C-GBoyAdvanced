@@ -23,9 +23,10 @@
 #define REG_SPSR 17
 
 
-//--------------------------------------------------------------
+//
+--------------------------------------------------------------
 System/User FIQ       Supervisor Abort     IRQ       Undefined
-  --------------------------------------------------------------
+--------------------------------------------------------------
   R0          R0        R0         R0        R0        R0
   R1          R1        R1         R1        R1        R1
   R2          R2        R2         R2        R2        R2
@@ -34,7 +35,7 @@ System/User FIQ       Supervisor Abort     IRQ       Undefined
   R5          R5        R5         R5        R5        R5
   R6          R6        R6         R6        R6        R6
   R7          R7        R7         R7        R7        R7
-  --------------------------------------------------------------
+--------------------------------------------------------------
   R8          R8_fiq    R8         R8        R8        R8
   R9          R9_fiq    R9         R9        R9        R9
   R10         R10_fiq   R10        R10       R10       R10
@@ -43,14 +44,52 @@ System/User FIQ       Supervisor Abort     IRQ       Undefined
   R13 (SP)    R13_fiq   R13_svc    R13_abt   R13_irq   R13_und
   R14 (LR)    R14_fiq   R14_svc    R14_abt   R14_irq   R14_und
   R15 (PC)    R15       R15        R15       R15       R15
-  --------------------------------------------------------------
+--------------------------------------------------------------
   CPSR        CPSR      CPSR       CPSR      CPSR      CPSR
   --          SPSR_fiq  SPSR_svc   SPSR_abt  SPSR_irq  SPSR_und
 
 */
+
+typedef struct FIQ_registers{
+    word_type reg_8_to_14[7];
+    word_type SPSR;
+}FIQ_registers;
+
+typedef struct SVC_registers{
+    word_type reg_13_14[2];
+    word_type SPSR;
+}SVC_registers;
+
+typedef struct ABT_registers{
+    word_type reg_13_14[2];
+    word_type SPSR;
+}ABT_registers;
+
+typedef struct IRQ_registers{
+    word_type reg_13_14[2];
+    word_type SPSR;
+}IRQ_registers;
+
+typedef struct UND_registers{
+    word_type reg_13_14[2];
+    word_type SPSR;
+}UND_registers;
+
+typedef struct CPU_Agregator{
+    FIQ_registers fiq_registers;
+    SVC_registers svc_registers;
+    ABT_registers abt_registers;
+    IRQ_registers irq_registers;
+    UND_registers und_registers;
+    word_type reg_0_to_14_user[15];
+    word_type CPSR;
+    word_type curr_PC;
+    byte_type curr_mode; // 0- user | 1-FIQ | 2- supervisor | 3- abort | 4- IRQ | 5- undefined
+    bool is_in_thumb_mode;
+}CPU_Agregator;
+
 typedef struct CPU_bus {
     bool thumb_mode; //inicia falso
-    uint8_t curr_func_conditon; // eq, ne, cs...
     byte_type curr_mode; // 0- user | 1-FIQ | 2- supervisor | 3- abort | 4- IRQ | 5- undefined
     word_type CPSR;
     word_type curr_PC;
@@ -72,7 +111,7 @@ void flip_flag_Z(bool on_or_off);
 void flip_flag_C(bool on_or_off);
 void flip_flag_V(bool on_or_off);
 
-void write_CPSR_to_SPSR();
+void write_SPSR_to_CPSR();
 
 
 bool is_flag_N_on();
