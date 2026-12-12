@@ -447,7 +447,6 @@ word_type read_from_memory_via_databus(word_type address, byte_type tipagem_da_v
             return read_from_memory_via_databus_word(address);
     }
 }
-// TODO: Evitar loop de ~234M iteracoes; zerar a struct memory_bus diretamente.
 void startup_sequence_memory() {
-    for (int i = 0; i < 0x0E00FFFF; i++) write_to_memory_via_databus(i,0, 0);
+    //for (int i = 0; i < 0x0E00FFFF; i++) write_to_memory_via_databus(i,0, 0);
 }

@@ -852,7 +852,6 @@ void handle_LDR(word_type instrucao) {
         write_to_register(get_DataProcessing_RN(instrucao), RN_base_register_value);
 }
 
-// TODO: Conferir post-indexing (is_pre_indexing == false) em LDRHW, LDR_HW_signed e LDRB_signed — effective_base esta usando address_com_offset antes de checar pre/post-indexing.
 void handle_STRB(word_type instrucao) {
     half_word_type offset = (!is_bit_25_up(instrucao))? instrucao & 0b00000000000000000000111111111111 : handle_sencond_opperand_register(instrucao);
 
