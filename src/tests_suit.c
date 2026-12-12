@@ -16,7 +16,7 @@ extern CPU_Agregator cpu;
 
 
 #ifndef ARM_TEST_PAUSE_ON_FAIL
-#define ARM_TEST_PAUSE_ON_FAIL 0
+#define ARM_TEST_PAUSE_ON_FAIL 1
 #endif
 
 static void arm_test_pause_after_failure(void) {
@@ -24,6 +24,36 @@ static void arm_test_pause_after_failure(void) {
         printf("    [ENTER] continuar para o proximo teste...\n");
         getchar();
     }
+}
+
+#define MEM_TEST_BYTE     0u
+#define MEM_TEST_HALFWORD 1u
+#define MEM_TEST_WORD     2u
+
+#define CPU_TEST_MODE_SYS 0u
+#define CPU_TEST_MODE_FIQ 1u
+#define CPU_TEST_MODE_SVC 2u
+#define CPU_TEST_MODE_ABT 3u
+#define CPU_TEST_MODE_IRQ 4u
+#define CPU_TEST_MODE_UND 5u
+
+static bool mem_test_word_bytes_match(word_type anchor, word_type expected, word_type got_bytes[4]) {
+    bool ok = true;
+    for (unsigned lane = 0; lane < 4; lane++) {
+        got_bytes[lane] = read_from_memory_via_databus(anchor + lane, MEM_TEST_BYTE);
+        word_type expected_byte = (expected >> (lane * 8u)) & 0xFFu;
+        if (got_bytes[lane] != expected_byte) {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool mem_test_word_halfwords_match(word_type anchor, word_type expected, word_type got_hw[2]) {
+    got_hw[0] = read_from_memory_via_databus(anchor, MEM_TEST_HALFWORD);
+    got_hw[1] = read_from_memory_via_databus(anchor + 2u, MEM_TEST_HALFWORD);
+    return (got_hw[0] == (expected & 0xFFFFu)) &&
+           (got_hw[1] == ((expected >> 16u) & 0xFFFFu));
 }
 
 // ============================================================
@@ -200,11 +230,15 @@ enum {
 
 static void arm_test_reset_state(void) {
     // Reset somente para testes: todos os bancos, SPSRs, PC e flags.
-    // USER em ARM state, com M[4:0] valido. Nao usa write_to_register()
+    // Modo normal em ARM state, com M[4:0] valido. Nao usa write_to_register()
     // para evitar que uma falha de banking contamine o setup.
     cpu = (CPU_Agregator){0};
-    cpu.curr_mode = USER;
+    cpu.curr_mode = CPU_TEST_MODE_SYS;
+#ifdef USER
     cpu.CPSR = 0x10u;
+#else
+    cpu.CPSR = 0x1Fu;
+#endif
 }
 
 
@@ -2641,12 +2675,388 @@ void run_multiply_tests(void) {
 }
 
 
+// ============================================================
+//   MEMORY BUS TESTS (BYTE / HALFWORD / WORD - LITTLE ENDIAN)
+// ============================================================
+
+#define MEM_TEST_BASE         0x02020000u
+#define MEM_TEST_GUARD_BEFORE 0xA5A5A5A5u
+#define MEM_TEST_GUARD_AFTER  0x5A5A5A5Au
+
+static void mem_test_report(
+    int *passed,
+    int *failed,
+    unsigned *index,
+    const char *name,
+    bool ok,
+    const char *detail
+) {
+    if (ok) (*passed)++;
+    else    (*failed)++;
+
+    if (!ok || ARM_TEST_PRINT_PASSES) {
+        printf("[%s][MEM BUS] #%02u - %s\n", ok ? "PASS" : "FAIL", *index, name);
+        if (!ok && detail != NULL && detail[0] != '\0') {
+            printf("%s", detail);
+        }
+        printf("\n");
+    }
+    if (!ok) {
+        arm_test_pause_after_failure();
+    }
+    (*index)++;
+}
+
+void run_memory_bus_tests(void) {
+    int passed = 0;
+    int failed = 0;
+    unsigned idx = 0;
+    char name[128];
+    char detail[640];
+
+    printf("\n");
+    printf("=============================================================\n");
+    printf("   MEMORY BUS TESTS (BYTE / HALFWORD / WORD - LITTLE ENDIAN)\n");
+    printf("=============================================================\n");
+
+    // 1. WORD write -> WORD, HALFWORD (+0/+2) e BYTE (+0..+3) em Little-Endian
+    {
+        const word_type anchor = MEM_TEST_BASE;
+        const word_type value = 0x11223344u;
+        write_to_memory_via_databus(anchor - 4u, MEM_TEST_GUARD_BEFORE, MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor,      value,                 MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor + 4u, MEM_TEST_GUARD_AFTER,  MEM_TEST_WORD);
+
+        word_type got_word = read_from_memory_via_databus(anchor, MEM_TEST_WORD);
+        word_type got_hw[2] = {0};
+        word_type got_b[4] = {0};
+        bool hw_ok = mem_test_word_halfwords_match(anchor, value, got_hw);
+        bool bytes_ok = mem_test_word_bytes_match(anchor, value, got_b);
+        word_type got_gb = read_from_memory_via_databus(anchor - 4u, MEM_TEST_WORD);
+        word_type got_ga = read_from_memory_via_databus(anchor + 4u, MEM_TEST_WORD);
+        bool guards_ok = (got_gb == MEM_TEST_GUARD_BEFORE) && (got_ga == MEM_TEST_GUARD_AFTER);
+        bool ok = (got_word == value) && hw_ok && bytes_ok && guards_ok;
+
+        snprintf(
+            detail, sizeof(detail),
+            "    addr: 0x%08X\n"
+            "    WORD esperado: 0x%08X | recebido: 0x%08X\n"
+            "    HW   esperado: +0=0x3344 +2=0x1122 | recebido: +0=0x%08X +2=0x%08X\n"
+            "    BYTE esperado: 44 33 22 11 | recebido: %08X %08X %08X %08X\n"
+            "    guards: before=0x%08X after=0x%08X\n",
+            anchor, value, got_word, got_hw[0], got_hw[1],
+            got_b[0], got_b[1], got_b[2], got_b[3], got_gb, got_ga
+        );
+        mem_test_report(&passed, &failed, &idx, "WORD write -> leituras WORD/HALFWORD/BYTE em Little-Endian", ok, detail);
+    }
+
+    // 2. 4 BYTE writes (com bits altos preenchidos) -> BYTE, HALFWORD e WORD
+    {
+        const word_type anchor = MEM_TEST_BASE + 0x100u;
+        const word_type byte_inputs[4] = {0xABCDEF78u, 0x99887756u, 0xDEADBE34u, 0xCAFEBA12u};
+        const word_type expected = 0x12345678u;
+        write_to_memory_via_databus(anchor - 4u, MEM_TEST_GUARD_BEFORE, MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor,      0xFFFFFFFFu,           MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor + 4u, MEM_TEST_GUARD_AFTER,  MEM_TEST_WORD);
+
+        for (unsigned lane = 0; lane < 4; lane++) {
+            write_to_memory_via_databus(anchor + lane, byte_inputs[lane], MEM_TEST_BYTE);
+        }
+
+        word_type got_word = read_from_memory_via_databus(anchor, MEM_TEST_WORD);
+        word_type got_hw[2] = {0};
+        word_type got_b[4] = {0};
+        bool hw_ok = mem_test_word_halfwords_match(anchor, expected, got_hw);
+        bool bytes_ok = mem_test_word_bytes_match(anchor, expected, got_b);
+        word_type got_gb = read_from_memory_via_databus(anchor - 4u, MEM_TEST_WORD);
+        word_type got_ga = read_from_memory_via_databus(anchor + 4u, MEM_TEST_WORD);
+        bool guards_ok = (got_gb == MEM_TEST_GUARD_BEFORE) && (got_ga == MEM_TEST_GUARD_AFTER);
+        bool ok = (got_word == expected) && hw_ok && bytes_ok && guards_ok;
+
+        snprintf(
+            detail, sizeof(detail),
+            "    addr: 0x%08X\n"
+            "    WORD esperado: 0x%08X | recebido: 0x%08X\n"
+            "    HW   esperado: +0=0x5678 +2=0x1234 | recebido: +0=0x%08X +2=0x%08X\n"
+            "    BYTE esperado: 78 56 34 12 | recebido: %08X %08X %08X %08X\n"
+            "    guards: before=0x%08X after=0x%08X\n",
+            anchor, expected, got_word, got_hw[0], got_hw[1],
+            got_b[0], got_b[1], got_b[2], got_b[3], got_gb, got_ga
+        );
+        mem_test_report(&passed, &failed, &idx, "4 BYTE writes (trunca bits altos) -> BYTE/HALFWORD/WORD", ok, detail);
+    }
+
+    // 3. BYTE write individual em cada lane (0..3) preserva os outros 3 bytes e guardas
+    for (unsigned lane = 0; lane < 4; lane++) {
+        const word_type anchor = MEM_TEST_BASE + 0x200u + ((word_type)lane * 0x10u);
+        const word_type seed = 0xAABBCCDDu;
+        const word_type bval = 0x11u * ((word_type)lane + 1u);
+        const word_type expected = (seed & ~(0xFFu << (lane * 8u))) | (bval << (lane * 8u));
+
+        write_to_memory_via_databus(anchor - 4u, MEM_TEST_GUARD_BEFORE, MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor,      seed,                  MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor + 4u, MEM_TEST_GUARD_AFTER,  MEM_TEST_WORD);
+
+        write_to_memory_via_databus(anchor + lane, 0xFFFFFF00u | bval, MEM_TEST_BYTE);
+
+        word_type got_word = read_from_memory_via_databus(anchor, MEM_TEST_WORD);
+        word_type got_b[4] = {0};
+        bool bytes_ok = mem_test_word_bytes_match(anchor, expected, got_b);
+        word_type got_gb = read_from_memory_via_databus(anchor - 4u, MEM_TEST_WORD);
+        word_type got_ga = read_from_memory_via_databus(anchor + 4u, MEM_TEST_WORD);
+        bool guards_ok = (got_gb == MEM_TEST_GUARD_BEFORE) && (got_ga == MEM_TEST_GUARD_AFTER);
+        bool ok = (got_word == expected) && bytes_ok && guards_ok;
+
+        snprintf(name, sizeof(name), "BYTE write lane +%u preserva vizinhos e guardas", lane);
+        snprintf(
+            detail, sizeof(detail),
+            "    addr: 0x%08X (write @ +0x%X = 0x%08X)\n"
+            "    WORD esperado: 0x%08X | recebido: 0x%08X\n"
+            "    BYTE recebido: %08X %08X %08X %08X\n"
+            "    guards: before=0x%08X after=0x%08X\n",
+            anchor, lane, 0xFFFFFF00u | bval, expected, got_word,
+            got_b[0], got_b[1], got_b[2], got_b[3], got_gb, got_ga
+        );
+        mem_test_report(&passed, &failed, &idx, name, ok, detail);
+    }
+
+    // 4. HALFWORD write em +0 e +2 preserva metade vizinha e trunca bits 31..16
+    {
+        const word_type anchor = MEM_TEST_BASE + 0x300u;
+        write_to_memory_via_databus(anchor - 4u, MEM_TEST_GUARD_BEFORE, MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor,      0xAABBCCDDu,           MEM_TEST_WORD);
+        write_to_memory_via_databus(anchor + 4u, MEM_TEST_GUARD_AFTER,  MEM_TEST_WORD);
+
+        write_to_memory_via_databus(anchor, 0xDEAD1357u, MEM_TEST_HALFWORD);
+        word_type expected_a = 0xAABB1357u;
+        word_type got_w = read_from_memory_via_databus(anchor, MEM_TEST_WORD);
+        word_type got_hw[2] = {0};
+        word_type got_b[4] = {0};
+        bool hw_ok = mem_test_word_halfwords_match(anchor, expected_a, got_hw);
+        bool bytes_ok = mem_test_word_bytes_match(anchor, expected_a, got_b);
+        word_type got_gb = read_from_memory_via_databus(anchor - 4u, MEM_TEST_WORD);
+        word_type got_ga = read_from_memory_via_databus(anchor + 4u, MEM_TEST_WORD);
+        bool guards_ok = (got_gb == MEM_TEST_GUARD_BEFORE) && (got_ga == MEM_TEST_GUARD_AFTER);
+        bool ok_a = (got_w == expected_a) && hw_ok && bytes_ok && guards_ok;
+
+        snprintf(
+            detail, sizeof(detail),
+            "    addr: 0x%08X\n"
+            "    WORD esperado: 0x%08X | recebido: 0x%08X\n"
+            "    HW   esperado: +0=0x1357 +2=0xAABB | recebido: +0=0x%08X +2=0x%08X\n"
+            "    BYTE esperado: 57 13 BB AA | recebido: %08X %08X %08X %08X\n"
+            "    guards: before=0x%08X after=0x%08X\n",
+            anchor, expected_a, got_w, got_hw[0], got_hw[1],
+            got_b[0], got_b[1], got_b[2], got_b[3], got_gb, got_ga
+        );
+        mem_test_report(&passed, &failed, &idx, "HALFWORD write +0 preserva metade alta e trunca bits 31..16", ok_a, detail);
+
+        write_to_memory_via_databus(anchor + 2u, 0xBEEF2468u, MEM_TEST_HALFWORD);
+        word_type expected_b = 0x24681357u;
+        got_w = read_from_memory_via_databus(anchor, MEM_TEST_WORD);
+        hw_ok = mem_test_word_halfwords_match(anchor, expected_b, got_hw);
+        bytes_ok = mem_test_word_bytes_match(anchor, expected_b, got_b);
+        got_gb = read_from_memory_via_databus(anchor - 4u, MEM_TEST_WORD);
+        got_ga = read_from_memory_via_databus(anchor + 4u, MEM_TEST_WORD);
+        guards_ok = (got_gb == MEM_TEST_GUARD_BEFORE) && (got_ga == MEM_TEST_GUARD_AFTER);
+        bool ok_b = (got_w == expected_b) && hw_ok && bytes_ok && guards_ok;
+
+        snprintf(
+            detail, sizeof(detail),
+            "    addr: 0x%08X (+2)\n"
+            "    WORD esperado: 0x%08X | recebido: 0x%08X\n"
+            "    HW   esperado: +0=0x1357 +2=0x2468 | recebido: +0=0x%08X +2=0x%08X\n"
+            "    BYTE esperado: 57 13 68 24 | recebido: %08X %08X %08X %08X\n"
+            "    guards: before=0x%08X after=0x%08X\n",
+            anchor, expected_b, got_w, got_hw[0], got_hw[1],
+            got_b[0], got_b[1], got_b[2], got_b[3], got_gb, got_ga
+        );
+        mem_test_report(&passed, &failed, &idx, "HALFWORD write +2 preserva metade baixa e trunca bits 31..16", ok_b, detail);
+    }
+
+    // 5. Words consecutivas (+0, +4, +8) sem buracos nem sobreposicao
+    {
+        const word_type base = MEM_TEST_BASE + 0x400u;
+        const word_type words[3] = {0x01020304u, 0x11223344u, 0xCAFEBABEu};
+        for (unsigned w = 0; w < 3; w++) {
+            write_to_memory_via_databus(base + (w * 4u), words[w], MEM_TEST_WORD);
+        }
+
+        bool ok = true;
+        detail[0] = '\0';
+        size_t off = 0;
+        for (unsigned w = 0; w < 3; w++) {
+            word_type addr = base + (w * 4u);
+            word_type got_w = read_from_memory_via_databus(addr, MEM_TEST_WORD);
+            word_type got_hw[2] = {0};
+            word_type got_b[4] = {0};
+            bool hw_ok = mem_test_word_halfwords_match(addr, words[w], got_hw);
+            bool b_ok = mem_test_word_bytes_match(addr, words[w], got_b);
+            if (got_w != words[w] || !hw_ok || !b_ok) {
+                ok = false;
+                if (off < sizeof(detail)) {
+                    int n = snprintf(
+                        detail + off, sizeof(detail) - off,
+                        "    +%u (0x%08X): WORD esp=0x%08X rec=0x%08X | HW=%08X %08X | B=%08X %08X %08X %08X\n",
+                        w * 4u, addr, words[w], got_w, got_hw[0], got_hw[1],
+                        got_b[0], got_b[1], got_b[2], got_b[3]
+                    );
+                    if (n > 0) off += (size_t)n;
+                }
+            }
+        }
+        mem_test_report(&passed, &failed, &idx, "Words consecutivas (+0, +4, +8) sem buracos nem sobreposicao", ok, detail);
+    }
+
+    // 6. Isolamento e leitura/escrita (WORD, HALFWORD, BYTE) em todas as 11 regioes
+    {
+        typedef struct {
+            const char *label;
+            word_type base_addr;
+        } mem_region_probe_t;
+
+        static const mem_region_probe_t regions[11] = {
+            {"BIOS",    0x00000100u},
+            {"EWRAM",   0x02020500u},
+            {"IWRAM",   0x03000100u},
+            {"IO",      0x04000100u},
+            {"PALETTE", 0x05000100u},
+            {"VRAM",    0x06000100u},
+            {"OAM",     0x07000100u},
+            {"ROM WS0", 0x08000100u},
+            {"ROM WS1", 0x0A000100u},
+            {"ROM WS2", 0x0C000100u},
+            {"SRAM",    0x0E000100u},
+        };
+
+        for (size_t k = 0; k < 11; k++) {
+            word_type addr = regions[k].base_addr;
+            word_type wval = 0x10203040u + ((word_type)(k + 1u) * 0x01010101u);
+            word_type hval = 0xA0B0u + ((word_type)(k + 1u) * 0x0101u);
+            word_type bval = 0xC1u + (word_type)k;
+            write_to_memory_via_databus(addr,         wval, MEM_TEST_WORD);
+            write_to_memory_via_databus(addr + 0x10u, hval, MEM_TEST_HALFWORD);
+            write_to_memory_via_databus(addr + 0x20u, bval, MEM_TEST_BYTE);
+        }
+
+        for (size_t k = 0; k < 11; k++) {
+            word_type addr = regions[k].base_addr;
+            word_type wval = 0x10203040u + ((word_type)(k + 1u) * 0x01010101u);
+            word_type hval = 0xA0B0u + ((word_type)(k + 1u) * 0x0101u);
+            word_type bval = 0xC1u + (word_type)k;
+
+            word_type got_w = read_from_memory_via_databus(addr, MEM_TEST_WORD);
+            word_type got_wb[4] = {0};
+            bool wb_ok = mem_test_word_bytes_match(addr, wval, got_wb);
+
+            word_type got_h = read_from_memory_via_databus(addr + 0x10u, MEM_TEST_HALFWORD);
+            word_type got_hb0 = read_from_memory_via_databus(addr + 0x10u, MEM_TEST_BYTE);
+            word_type got_hb1 = read_from_memory_via_databus(addr + 0x11u, MEM_TEST_BYTE);
+            bool hb_ok = (got_hb0 == (hval & 0xFFu)) && (got_hb1 == ((hval >> 8u) & 0xFFu));
+
+            word_type got_b = read_from_memory_via_databus(addr + 0x20u, MEM_TEST_BYTE);
+
+            bool ok = (got_w == wval) && wb_ok && (got_h == hval) && hb_ok && (got_b == bval);
+
+            snprintf(name, sizeof(name), "Regiao %s: WORD/HALFWORD/BYTE e isolamento", regions[k].label);
+            snprintf(
+                detail, sizeof(detail),
+                "    addr=0x%08X\n"
+                "    WORD esp=0x%08X rec=0x%08X (bytes=%02X %02X %02X %02X)\n"
+                "    HW   esp=0x%04X rec=0x%08X (bytes=%02X %02X)\n"
+                "    BYTE esp=0x%02X rec=0x%08X\n",
+                addr, wval, got_w,
+                got_wb[0] & 0xFFu, got_wb[1] & 0xFFu, got_wb[2] & 0xFFu, got_wb[3] & 0xFFu,
+                hval, got_h, got_hb0 & 0xFFu, got_hb1 & 0xFFu,
+                bval, got_b
+            );
+            mem_test_report(&passed, &failed, &idx, name, ok, detail);
+        }
+    }
+
+    // 7. Limites finais alinhados das regioes de RAM
+    {
+        typedef struct {
+            const char *label;
+            word_type end_addr;
+        } mem_limit_probe_t;
+
+        static const mem_limit_probe_t limits[6] = {
+            {"EWRAM",   0x0203FFFFu},
+            {"IWRAM",   0x03007FFFu},
+            {"PALETTE", 0x050003FFu},
+            {"VRAM",    0x06017FFFu},
+            {"OAM",     0x070003FFu},
+            {"SRAM",    0x0E00FFFFu},
+        };
+
+        for (size_t k = 0; k < 6; k++) {
+            word_type end = limits[k].end_addr;
+
+            write_to_memory_via_databus(end - 3u, 0xDECAFBADu, MEM_TEST_WORD);
+            word_type w1 = read_from_memory_via_databus(end - 3u, MEM_TEST_WORD);
+            word_type h1 = read_from_memory_via_databus(end - 1u, MEM_TEST_HALFWORD);
+            word_type b1 = read_from_memory_via_databus(end,      MEM_TEST_BYTE);
+
+            write_to_memory_via_databus(end - 1u, 0x7788u, MEM_TEST_HALFWORD);
+            word_type w2 = read_from_memory_via_databus(end - 3u, MEM_TEST_WORD);
+            word_type h2 = read_from_memory_via_databus(end - 1u, MEM_TEST_HALFWORD);
+            word_type b2 = read_from_memory_via_databus(end,      MEM_TEST_BYTE);
+
+            write_to_memory_via_databus(end, 0x99u, MEM_TEST_BYTE);
+            word_type w3 = read_from_memory_via_databus(end - 3u, MEM_TEST_WORD);
+            word_type b3 = read_from_memory_via_databus(end,      MEM_TEST_BYTE);
+
+            bool ok =
+                (w1 == 0xDECAFBADu) && (h1 == 0xDECAu) && (b1 == 0xDEu) &&
+                (w2 == 0x7788FBADu) && (h2 == 0x7788u) && (b2 == 0x77u) &&
+                (w3 == 0x9988FBADu) && (b3 == 0x99u);
+
+            snprintf(name, sizeof(name), "Limite final %s (0x%08X)", limits[k].label, end);
+            snprintf(
+                detail, sizeof(detail),
+                "    step1(W=DECAFBAD): W=0x%08X HW=0x%08X B=0x%08X\n"
+                "    step2(H=7788):     W=0x%08X HW=0x%08X B=0x%08X\n"
+                "    step3(B=99):       W=0x%08X B=0x%08X\n",
+                w1, h1, b1, w2, h2, b2, w3, b3
+            );
+            mem_test_report(&passed, &failed, &idx, name, ok, detail);
+        }
+    }
+
+    // 8. Enderecos fora do mapa retornam 0 sem crashar
+    {
+        static const word_type unmapped_addrs[2] = {0x01000000u, 0x10000000u};
+        for (size_t k = 0; k < 2; k++) {
+            word_type addr = unmapped_addrs[k];
+            write_to_memory_via_databus(addr, 0x12345678u, MEM_TEST_WORD);
+            word_type rb = read_from_memory_via_databus(addr, MEM_TEST_BYTE);
+            word_type rh = read_from_memory_via_databus(addr, MEM_TEST_HALFWORD);
+            word_type rw = read_from_memory_via_databus(addr, MEM_TEST_WORD);
+            bool ok = (rb == 0u) && (rh == 0u) && (rw == 0u);
+
+            snprintf(name, sizeof(name), "Endereco nao mapeado 0x%08X retorna 0", addr);
+            snprintf(
+                detail, sizeof(detail),
+                "    esperado: B=0 H=0 W=0 | recebido: B=0x%08X H=0x%08X W=0x%08X\n",
+                rb, rh, rw
+            );
+            mem_test_report(&passed, &failed, &idx, name, ok, detail);
+        }
+    }
+
+    printf("-------------------------------------------------------------\n");
+    printf("MEMORY BUS: %d PASS | %d FAIL | %d TOTAL\n", passed, failed, passed + failed);
+    printf("=============================================================\n");
+}
+
 
 // ============================================================
 //              SINGLE DATA TRANSFER TESTS
 //
 // IMPORTANTE SOBRE O HARNESS:
-//   write_to_memory_via_databus(address, value)
+//   write_to_memory_via_databus(address, value, tipagem)
+//   read_from_memory_via_databus(address, tipagem)
 //
 // O harness valida o próprio setup da memória ANTES de executar
 // cada opcode. Se aparecer [SDT HARNESS] / [HSDT HARNESS],
@@ -3037,31 +3447,43 @@ void run_single_transfer_tests(void) {
          * MEMORY SETUP DO HARNESS
          *
          * API do projeto:
-         *   write_to_memory_via_databus(address, value)
+         *   write_to_memory_via_databus(address, value, tipagem)
+         *   read_from_memory_via_databus(address, tipagem)
          *
          * Antes de executar a instrução, o próprio harness confirma
-         * que conseguiu preparar a memória. Assim um problema no
-         * setup não aparece falsamente como bug de LDR/STR.
+         * que conseguiu preparar a memória (word + bytes LE). Assim um
+         * problema no setup não aparece falsamente como bug de LDR/STR.
          */
         write_to_memory_via_databus(
             test->memory_anchor - 4,
-            SDT_GUARD_BEFORE
+            SDT_GUARD_BEFORE,
+            MEM_TEST_WORD
         );
 
         write_to_memory_via_databus(
             test->memory_anchor,
-            test->memory_before
+            test->memory_before,
+            MEM_TEST_WORD
         );
 
         write_to_memory_via_databus(
             test->memory_anchor + 4,
-            SDT_GUARD_AFTER
+            SDT_GUARD_AFTER,
+            MEM_TEST_WORD
+        );
+
+        word_type setup_bytes[4] = {0};
+        bool setup_bytes_ok = mem_test_word_bytes_match(
+            test->memory_anchor,
+            test->memory_before,
+            setup_bytes
         );
 
         bool memory_setup_ok =
-            read_from_memory_via_databus(test->memory_anchor - 4) == SDT_GUARD_BEFORE &&
-            read_from_memory_via_databus(test->memory_anchor)     == test->memory_before &&
-            read_from_memory_via_databus(test->memory_anchor + 4) == SDT_GUARD_AFTER;
+            read_from_memory_via_databus(test->memory_anchor - 4, MEM_TEST_WORD) == SDT_GUARD_BEFORE &&
+            read_from_memory_via_databus(test->memory_anchor,     MEM_TEST_WORD) == test->memory_before &&
+            read_from_memory_via_databus(test->memory_anchor + 4, MEM_TEST_WORD) == SDT_GUARD_AFTER &&
+            setup_bytes_ok;
 
         if (!memory_setup_ok) {
             failed++;
@@ -3072,12 +3494,14 @@ void run_single_transfer_tests(void) {
                 "    Falha preparando a memoria antes do opcode.\n"
                 "    anchor: 0x%08X\n"
                 "    esperado no anchor: 0x%08X\n"
-                "    recebido no anchor: 0x%08X\n\n",
+                "    recebido no anchor: 0x%08X\n"
+                "    bytes LE recebidos: %08X %08X %08X %08X\n\n",
                 i,
                 test->name,
                 test->memory_anchor,
                 test->memory_before,
-                read_from_memory_via_databus(test->memory_anchor)
+                read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD),
+                setup_bytes[0], setup_bytes[1], setup_bytes[2], setup_bytes[3]
             );
 
             arm_test_pause_after_failure();
@@ -3091,13 +3515,20 @@ void run_single_transfer_tests(void) {
         word_type got_r2 = read_register(2);
 
         word_type got_memory =
-            read_from_memory_via_databus(test->memory_anchor);
+            read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD);
+
+        word_type got_bytes[4] = {0};
+        bool memory_bytes_ok = mem_test_word_bytes_match(
+            test->memory_anchor,
+            test->memory_expected,
+            got_bytes
+        );
 
         word_type got_guard_before =
-            read_from_memory_via_databus(test->memory_anchor - 4);
+            read_from_memory_via_databus(test->memory_anchor - 4, MEM_TEST_WORD);
 
         word_type got_guard_after =
-            read_from_memory_via_databus(test->memory_anchor + 4);
+            read_from_memory_via_databus(test->memory_anchor + 4, MEM_TEST_WORD);
 
         bool got_N = is_flag_N_on();
         bool got_Z = is_flag_Z_on();
@@ -3107,7 +3538,7 @@ void run_single_transfer_tests(void) {
         bool rd_ok = got_r0 == test->expected_r0;
         bool rn_ok = got_r1 == test->expected_r1;
         bool rm_ok = got_r2 == test->expected_r2;
-        bool memory_ok = got_memory == test->memory_expected;
+        bool memory_ok = (got_memory == test->memory_expected) && memory_bytes_ok;
 
         bool guards_ok =
             got_guard_before == SDT_GUARD_BEFORE &&
@@ -3141,6 +3572,7 @@ void run_single_transfer_tests(void) {
                 "\n"
                 "    memoria @ 0x%08X\n"
                 "    esperado: 0x%08X | recebido: 0x%08X\n"
+                "    bytes LE: esp=%02X %02X %02X %02X | rec=%08X %08X %08X %08X\n"
                 "\n"
                 "    flags entrada: N=%d Z=%d C=%d V=%d\n"
                 "    flags saida:   N=%d Z=%d C=%d V=%d\n"
@@ -3154,6 +3586,11 @@ void run_single_transfer_tests(void) {
                 test->expected_r2, got_r2,
                 test->memory_anchor,
                 test->memory_expected, got_memory,
+                (test->memory_expected) & 0xFFu,
+                (test->memory_expected >> 8u) & 0xFFu,
+                (test->memory_expected >> 16u) & 0xFFu,
+                (test->memory_expected >> 24u) & 0xFFu,
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
                 input_N, input_Z, input_C, input_V,
                 got_N, got_Z, got_C, got_V,
                 got_guard_before == SDT_GUARD_BEFORE ? "OK" : "ALTERADO",
@@ -3671,27 +4108,45 @@ void run_halfword_signed_transfer_tests(void) {
 
         /*
          * Mesmo sanity-check do SDT:
-         * primeiro prova que o harness preparou a memória.
+         * primeiro prova que o harness preparou a memória (word + halfwords + bytes LE).
          */
         write_to_memory_via_databus(
             test->memory_anchor - 4,
-            SDT_GUARD_BEFORE
+            SDT_GUARD_BEFORE,
+            MEM_TEST_WORD
         );
 
         write_to_memory_via_databus(
             test->memory_anchor,
-            test->memory_before
+            test->memory_before,
+            MEM_TEST_WORD
         );
 
         write_to_memory_via_databus(
             test->memory_anchor + 4,
-            SDT_GUARD_AFTER
+            SDT_GUARD_AFTER,
+            MEM_TEST_WORD
+        );
+
+        word_type setup_bytes[4] = {0};
+        word_type setup_hws[2] = {0};
+        bool setup_bytes_ok = mem_test_word_bytes_match(
+            test->memory_anchor,
+            test->memory_before,
+            setup_bytes
+        );
+        bool setup_hws_ok = mem_test_word_halfwords_match(
+            test->memory_anchor,
+            test->memory_before,
+            setup_hws
         );
 
         bool memory_setup_ok =
-            read_from_memory_via_databus(test->memory_anchor - 4) == SDT_GUARD_BEFORE &&
-            read_from_memory_via_databus(test->memory_anchor)     == test->memory_before &&
-            read_from_memory_via_databus(test->memory_anchor + 4) == SDT_GUARD_AFTER;
+            read_from_memory_via_databus(test->memory_anchor - 4, MEM_TEST_WORD) == SDT_GUARD_BEFORE &&
+            read_from_memory_via_databus(test->memory_anchor,     MEM_TEST_WORD) == test->memory_before &&
+            read_from_memory_via_databus(test->memory_anchor + 4, MEM_TEST_WORD) == SDT_GUARD_AFTER &&
+            setup_bytes_ok &&
+            setup_hws_ok;
 
         if (!memory_setup_ok) {
             failed++;
@@ -3702,12 +4157,16 @@ void run_halfword_signed_transfer_tests(void) {
                 "    Falha preparando a memoria antes do opcode.\n"
                 "    anchor: 0x%08X\n"
                 "    esperado no anchor: 0x%08X\n"
-                "    recebido no anchor: 0x%08X\n\n",
+                "    recebido no anchor: 0x%08X\n"
+                "    halfwords recebidos: +0=0x%08X +2=0x%08X\n"
+                "    bytes LE recebidos:  %08X %08X %08X %08X\n\n",
                 i,
                 test->name,
                 test->memory_anchor,
                 test->memory_before,
-                read_from_memory_via_databus(test->memory_anchor)
+                read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD),
+                setup_hws[0], setup_hws[1],
+                setup_bytes[0], setup_bytes[1], setup_bytes[2], setup_bytes[3]
             );
 
             arm_test_pause_after_failure();
@@ -3721,13 +4180,26 @@ void run_halfword_signed_transfer_tests(void) {
         word_type got_r2 = read_register(2);
 
         word_type got_memory =
-            read_from_memory_via_databus(test->memory_anchor);
+            read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD);
+
+        word_type got_hws[2] = {0};
+        word_type got_bytes[4] = {0};
+        bool memory_hws_ok = mem_test_word_halfwords_match(
+            test->memory_anchor,
+            test->memory_expected,
+            got_hws
+        );
+        bool memory_bytes_ok = mem_test_word_bytes_match(
+            test->memory_anchor,
+            test->memory_expected,
+            got_bytes
+        );
 
         word_type got_guard_before =
-            read_from_memory_via_databus(test->memory_anchor - 4);
+            read_from_memory_via_databus(test->memory_anchor - 4, MEM_TEST_WORD);
 
         word_type got_guard_after =
-            read_from_memory_via_databus(test->memory_anchor + 4);
+            read_from_memory_via_databus(test->memory_anchor + 4, MEM_TEST_WORD);
 
         bool got_N = is_flag_N_on();
         bool got_Z = is_flag_Z_on();
@@ -3737,7 +4209,7 @@ void run_halfword_signed_transfer_tests(void) {
         bool rd_ok = got_r0 == test->expected_r0;
         bool rn_ok = got_r1 == test->expected_r1;
         bool rm_ok = got_r2 == test->expected_r2;
-        bool memory_ok = got_memory == test->memory_expected;
+        bool memory_ok = (got_memory == test->memory_expected) && memory_hws_ok && memory_bytes_ok;
 
         bool guards_ok =
             got_guard_before == SDT_GUARD_BEFORE &&
@@ -3778,6 +4250,8 @@ void run_halfword_signed_transfer_tests(void) {
                 "    memoria @ 0x%08X\n"
                 "    esperado: 0x%08X\n"
                 "    recebido: 0x%08X\n"
+                "    halfwords: esp=+0:0x%04X +2:0x%04X | rec=+0:0x%08X +2:0x%08X\n"
+                "    bytes LE:  esp=%02X %02X %02X %02X | rec=%08X %08X %08X %08X\n"
                 "\n"
                 "    flags entrada: N=%d Z=%d C=%d V=%d\n"
                 "    flags saida:   N=%d Z=%d C=%d V=%d\n"
@@ -3802,6 +4276,15 @@ void run_halfword_signed_transfer_tests(void) {
                 test->memory_anchor,
                 test->memory_expected,
                 got_memory,
+                (test->memory_expected) & 0xFFFFu,
+                (test->memory_expected >> 16u) & 0xFFFFu,
+                got_hws[0],
+                got_hws[1],
+                (test->memory_expected) & 0xFFu,
+                (test->memory_expected >> 8u) & 0xFFu,
+                (test->memory_expected >> 16u) & 0xFFu,
+                (test->memory_expected >> 24u) & 0xFFu,
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
 
                 input_N, input_Z, input_C, input_V,
                 got_N, got_Z, got_C, got_V,
@@ -3995,12 +4478,21 @@ void run_unaligned_word_transfer_tests(void) {
 
         write_to_memory_via_databus(
             test->memory_anchor,
-            test->memory_before
+            test->memory_before,
+            MEM_TEST_WORD
+        );
+
+        word_type setup_bytes[4] = {0};
+        bool setup_bytes_ok = mem_test_word_bytes_match(
+            test->memory_anchor,
+            test->memory_before,
+            setup_bytes
         );
 
         bool memory_setup_ok =
-            read_from_memory_via_databus(test->memory_anchor) ==
-            test->memory_before;
+            read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD) ==
+            test->memory_before &&
+            setup_bytes_ok;
 
         if (!memory_setup_ok) {
             failed++;
@@ -4011,12 +4503,14 @@ void run_unaligned_word_transfer_tests(void) {
                 "    Falha preparando a memoria antes do opcode.\n"
                 "    anchor: 0x%08X\n"
                 "    esperado: 0x%08X\n"
-                "    recebido: 0x%08X\n\n",
+                "    recebido: 0x%08X\n"
+                "    bytes LE recebidos: %08X %08X %08X %08X\n\n",
                 i,
                 test->name,
                 test->memory_anchor,
                 test->memory_before,
-                read_from_memory_via_databus(test->memory_anchor)
+                read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD),
+                setup_bytes[0], setup_bytes[1], setup_bytes[2], setup_bytes[3]
             );
 
             arm_test_pause_after_failure();
@@ -4029,7 +4523,14 @@ void run_unaligned_word_transfer_tests(void) {
         word_type got_r1 = read_register(1);
 
         word_type got_memory =
-            read_from_memory_via_databus(test->memory_anchor);
+            read_from_memory_via_databus(test->memory_anchor, MEM_TEST_WORD);
+
+        word_type got_bytes[4] = {0};
+        bool memory_bytes_ok = mem_test_word_bytes_match(
+            test->memory_anchor,
+            test->memory_expected,
+            got_bytes
+        );
 
         bool got_N = is_flag_N_on();
         bool got_Z = is_flag_Z_on();
@@ -4043,7 +4544,8 @@ void run_unaligned_word_transfer_tests(void) {
             got_r1 == test->expected_r1;
 
         bool memory_ok =
-            got_memory == test->memory_expected;
+            (got_memory == test->memory_expected) &&
+            memory_bytes_ok;
 
         bool flags_ok =
             got_N == input_N &&
@@ -4068,6 +4570,7 @@ void run_unaligned_word_transfer_tests(void) {
                 "    R0 esperado: 0x%08X | recebido: 0x%08X\n"
                 "    R1 esperado: 0x%08X | recebido: 0x%08X\n"
                 "    MEM esperado: 0x%08X | recebido: 0x%08X\n"
+                "    bytes LE: esp=%02X %02X %02X %02X | rec=%08X %08X %08X %08X\n"
                 "    flags in:  N=%d Z=%d C=%d V=%d\n"
                 "    flags out: N=%d Z=%d C=%d V=%d\n",
 
@@ -4084,6 +4587,11 @@ void run_unaligned_word_transfer_tests(void) {
 
                 test->memory_expected,
                 got_memory,
+                (test->memory_expected) & 0xFFu,
+                (test->memory_expected >> 8u) & 0xFFu,
+                (test->memory_expected >> 16u) & 0xFFu,
+                (test->memory_expected >> 24u) & 0xFFu,
+                got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
 
                 input_N, input_Z, input_C, input_V,
                 got_N, got_Z, got_C, got_V
@@ -4165,17 +4673,23 @@ void run_swap_tests(void) {
             expected_regs[r] = read_register(r);
         expected_regs[test->rd] = test->expected_rd;
         word_type before[2] = {0x13579BDFu, 0x2468ACE0u};
-        write_to_memory_via_databus(SWAP_ANCHOR - 4, before[0]);
-        write_to_memory_via_databus(SWAP_ANCHOR, SWAP_OLD);
-        write_to_memory_via_databus(SWAP_ANCHOR + 4, before[1]);
-        // Do not seed overlapping byte addresses: the public bus may later
-        // become byte-addressable. Check only independent aligned words.
-        bool setup_ok = read_from_memory_via_databus(SWAP_ANCHOR) == SWAP_OLD &&
-            read_from_memory_via_databus(SWAP_ANCHOR - 4) == before[0] &&
-            read_from_memory_via_databus(SWAP_ANCHOR + 4) == before[1];
+        write_to_memory_via_databus(SWAP_ANCHOR - 4, before[0], MEM_TEST_WORD);
+        write_to_memory_via_databus(SWAP_ANCHOR, SWAP_OLD, MEM_TEST_WORD);
+        write_to_memory_via_databus(SWAP_ANCHOR + 4, before[1], MEM_TEST_WORD);
+        // Do not seed overlapping byte addresses: validate both aligned word
+        // and individual little-endian bytes on SWAP_ANCHOR.
+        word_type setup_bytes[4] = {0};
+        bool setup_bytes_ok = mem_test_word_bytes_match(SWAP_ANCHOR, SWAP_OLD, setup_bytes);
+        bool setup_ok = read_from_memory_via_databus(SWAP_ANCHOR, MEM_TEST_WORD) == SWAP_OLD &&
+            read_from_memory_via_databus(SWAP_ANCHOR - 4, MEM_TEST_WORD) == before[0] &&
+            read_from_memory_via_databus(SWAP_ANCHOR + 4, MEM_TEST_WORD) == before[1] &&
+            setup_bytes_ok;
         if (!setup_ok) {
             failed[b]++;
-            printf("[FAIL][SWAP HARNESS] #%02zu - %s: memory setup\n", i, test->name);
+            printf("[FAIL][SWAP HARNESS] #%02zu - %s: memory setup (W=0x%08X bytes=%08X %08X %08X %08X)\n",
+                   i, test->name,
+                   read_from_memory_via_databus(SWAP_ANCHOR, MEM_TEST_WORD),
+                   setup_bytes[0], setup_bytes[1], setup_bytes[2], setup_bytes[3]);
             arm_test_pause_after_failure();
             continue;
         }
@@ -4188,19 +4702,27 @@ void run_swap_tests(void) {
                 printf("    R%u esperado: 0x%08X | recebido: 0x%08X\n", r, expected_regs[r], got);
             }
         }
-        word_type got_mem = read_from_memory_via_databus(SWAP_ANCHOR);
-        bool guards_ok = read_from_memory_via_databus(SWAP_ANCHOR - 4) == before[0] &&
-            read_from_memory_via_databus(SWAP_ANCHOR + 4) == before[1];
+        word_type got_mem = read_from_memory_via_databus(SWAP_ANCHOR, MEM_TEST_WORD);
+        word_type got_bytes[4] = {0};
+        bool mem_bytes_ok = mem_test_word_bytes_match(SWAP_ANCHOR, test->expected_memory, got_bytes);
+        bool guards_ok = read_from_memory_via_databus(SWAP_ANCHOR - 4, MEM_TEST_WORD) == before[0] &&
+            read_from_memory_via_databus(SWAP_ANCHOR + 4, MEM_TEST_WORD) == before[1];
         bool flags_ok = is_flag_N_on() && !is_flag_Z_on() && is_flag_C_on() && !is_flag_V_on();
-        bool ok = regs_ok && got_mem == test->expected_memory && guards_ok && flags_ok;
+        bool ok = regs_ok && (got_mem == test->expected_memory) && mem_bytes_ok && guards_ok && flags_ok;
         if (ok) passed[b]++; else failed[b]++;
         if (!ok || ARM_TEST_PRINT_PASSES) {
             printf("[%s][SWAP] #%02zu - %s\n"
                    "    opcode: 0x%08X | address: 0x%08X\n"
                    "    MEM esperado: 0x%08X | recebido: 0x%08X\n"
+                   "    bytes LE: esp=%02X %02X %02X %02X | rec=%08X %08X %08X %08X\n"
                    "    flags: %s | guards: %s\n",
                    ok ? "PASS" : "FAIL", i, test->name, test->opcode,
                    SWAP_ANCHOR + test->lane, test->expected_memory, got_mem,
+                   (test->expected_memory) & 0xFFu,
+                   (test->expected_memory >> 8u) & 0xFFu,
+                   (test->expected_memory >> 16u) & 0xFFu,
+                   (test->expected_memory >> 24u) & 0xFFu,
+                   got_bytes[0], got_bytes[1], got_bytes[2], got_bytes[3],
                    flags_ok ? "OK" : "FAIL", guards_ok ? "OK" : "FAIL");
             if (!ok) arm_test_pause_after_failure();
         }
@@ -4228,14 +4750,18 @@ typedef struct {
 } cpu_test_mode_t;
 
 static const cpu_test_mode_t cpu_test_modes[] = {
-    {USER,       0x10u, "USER"},
-    {FIQ,        0x11u, "FIQ"},
-    {SUPERVISOR, 0x13u, "SVC"},
-    {ABORT,      0x17u, "ABT"},
-    {IRQ,        0x12u, "IRQ"},
-    {UNDEFINED,  0x1Bu, "UND"},
-#ifdef SYSTEM
-    {SYSTEM,     0x1Fu, "SYS"},
+#ifdef USER
+    {CPU_TEST_MODE_SYS, 0x10u, "USER"},
+#else
+    {CPU_TEST_MODE_SYS, 0x1Fu, "SYS"},
+#endif
+    {CPU_TEST_MODE_FIQ, 0x11u, "FIQ"},
+    {CPU_TEST_MODE_SVC, 0x13u, "SVC"},
+    {CPU_TEST_MODE_ABT, 0x17u, "ABT"},
+    {CPU_TEST_MODE_IRQ, 0x12u, "IRQ"},
+    {CPU_TEST_MODE_UND, 0x1Bu, "UND"},
+#if defined(USER) && defined(SYSTEM)
+    {CPU_TEST_MODE_SYS, 0x1Fu, "SYS"},
 #endif
 };
 #define CPU_TEST_MODE_COUNT (sizeof(cpu_test_modes) / sizeof(cpu_test_modes[0]))
@@ -4249,21 +4775,17 @@ static void cpu_test_select_mode(size_t mode) {
 
 static word_type *cpu_test_spsr(byte_type mode) {
     switch (mode) {
-        case FIQ:        return &cpu.fiq_registers.SPSR;
-        case SUPERVISOR: return &cpu.svc_registers.SPSR;
-        case ABORT:      return &cpu.abt_registers.SPSR;
-        case IRQ:        return &cpu.irq_registers.SPSR;
-        case UNDEFINED:  return &cpu.und_registers.SPSR;
-        default:         return NULL;
+        case CPU_TEST_MODE_FIQ: return &cpu.fiq_registers.SPSR;
+        case CPU_TEST_MODE_SVC: return &cpu.svc_registers.SPSR;
+        case CPU_TEST_MODE_ABT: return &cpu.abt_registers.SPSR;
+        case CPU_TEST_MODE_IRQ: return &cpu.irq_registers.SPSR;
+        case CPU_TEST_MODE_UND: return &cpu.und_registers.SPSR;
+        default:                return NULL;
     }
 }
 
 static bool cpu_test_user_bank(byte_type mode) {
-    if (mode == USER) return true;
-#ifdef SYSTEM
-    if (mode == SYSTEM) return true;
-#endif
-    return false;
+    return mode == CPU_TEST_MODE_SYS;
 }
 
 static bool cpu_test_eq(const char *what, word_type expected, word_type got) {
@@ -4360,7 +4882,7 @@ void run_cpu_base_tests(void) {
     // R8-R12: todos os modos nao-FIQ compartilham a mesma storage.
     // A leitura FIQ deve continuar zero, e o banco FIQ nao pode vazar.
     for (size_t writer = 0; writer < CPU_TEST_MODE_COUNT; writer++) {
-        if (cpu_test_modes[writer].id == FIQ) continue;
+        if (cpu_test_modes[writer].id == CPU_TEST_MODE_FIQ) continue;
         arm_test_reset_state();
         cpu_test_seed_spsrs();
         cpu_test_select_mode(writer);
@@ -4370,7 +4892,7 @@ void run_cpu_base_tests(void) {
         for (size_t reader = 0; reader < CPU_TEST_MODE_COUNT; reader++) {
             cpu_test_select_mode(reader);
             for (unsigned r = 8; r <= 12; r++)
-                ok &= cpu_test_reg(reader, r, cpu_test_modes[reader].id == FIQ ? 0u : cpu_test_bank_value(writer, r));
+                ok &= cpu_test_reg(reader, r, cpu_test_modes[reader].id == CPU_TEST_MODE_FIQ ? 0u : cpu_test_bank_value(writer, r));
         }
         ok &= cpu_test_check_spsrs();
         snprintf(name, sizeof(name), "R8-R12 compartilhados sem FIQ: escrita em %s", cpu_test_modes[writer].name);
@@ -4389,7 +4911,7 @@ void run_cpu_base_tests(void) {
     for (size_t reader = 0; reader < CPU_TEST_MODE_COUNT; reader++) {
         cpu_test_select_mode(reader);
         for (unsigned r = 8; r <= 12; r++)
-            ok &= cpu_test_reg(reader, r, (cpu_test_modes[reader].id == FIQ ? 0xF1F10000u : 0x11110000u) + r);
+            ok &= cpu_test_reg(reader, r, (cpu_test_modes[reader].id == CPU_TEST_MODE_FIQ ? 0xF1F10000u : 0x11110000u) + r);
     }
     for (unsigned r = 8; r <= 12; r++) {
         snprintf(name, sizeof(name), "storage FIQ R%u", r);
@@ -4535,7 +5057,7 @@ void run_cpu_base_tests(void) {
         ok = cpu_test_reg(m, 8, 0x87654321u);
         ok &= cpu_test_eq("CPSR preservado", cpsr_before, cpu.CPSR);
         cpu_test_select_mode(0);
-        ok &= cpu_test_reg(0, 8, cpu_test_modes[m].id == FIQ ? 0x01020304u : 0x87654321u);
+        ok &= cpu_test_reg(0, 8, cpu_test_modes[m].id == CPU_TEST_MODE_FIQ ? 0x01020304u : 0x87654321u);
         snprintf(name, sizeof(name), "Integracao ARM MOV R8,R0 em %s", cpu_test_modes[m].name);
         cpu_test_finish(&result, name, ok);
     }
@@ -4557,7 +5079,8 @@ void run_arm_current_test_suite(void) {
     run_data_processing_tests();
     run_multiply_tests();
 
-    // Load/store implementado ate aqui:
+    // Memoria e Load/store implementado ate aqui:
+    run_memory_bus_tests();
     run_single_transfer_tests();
     run_halfword_signed_transfer_tests();
     run_unaligned_word_transfer_tests();

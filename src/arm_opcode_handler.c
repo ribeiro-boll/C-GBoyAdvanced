@@ -263,6 +263,7 @@ word_type handle_sencond_opperand_register(word_type instrucao) {
     return second_operand_after_shift;
 }
 
+// : Avaliar retornar valor + carry do barrel shifter sem alterar N/Z aqui dentro (deixar a instrucao controlar as flags finais) e trocar __asm x86 por C puro.
 word_type handle_sencond_opperand(word_type instrucao) {
     byte_type reg_destination = get_DataProcessing_RD(instrucao), first_operand_register = get_DataProcessing_RN(instrucao);
     byte_type second_operand_register_shift, second_operand_immediate_rotate, rotate_value;
@@ -403,6 +404,7 @@ word_type handle_sencond_opperand(word_type instrucao) {
     return second_operand_after_shift;
 }
 
+// TODO: Trocar retorno de byte_type para void nos handlers de Data Processing que nao retornam valor (evitar Undefined Behavior) e checar S=1 com Rd==PC nas demais instrucoes alem de AND.
 byte_type handle_AND(word_type instrucao) {
     word_type RN = read_register(get_DataProcessing_RN(instrucao)) & handle_sencond_opperand(instrucao), RD = get_DataProcessing_RD(instrucao);
     if (is_bit_20_up(instrucao)) {
@@ -816,8 +818,9 @@ void handle_STR(word_type instrucao) {
     //printf("RN: 0x%x| RD: 0x%x | Offset: 0x%x| RN + Offset: : 0x%x|\n", RN_base_register_value,RD_destination_register, offset, address_com_offset);
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
-    word_type effective_base = (get_DataProcessing_RD(instrucao) == REG_PC)? (RN_base_register_value + 12) - ((RN_base_register_value + 12) % 4) : (RN_base_register_value) - (RN_base_register_value % 4);
-    write_to_memory_via_databus(effective_base, RD_destination_register);
+
+    word_type effective_base = (RN_base_register_value) - ((RN_base_register_value) % 4);
+    (get_DataProcessing_RD(instrucao) == REG_PC)?  write_to_memory_via_databus(effective_base, RD_destination_register + 12,2) : write_to_memory_via_databus(effective_base, RD_destination_register,2);
     RN_base_register_value = address_com_offset;
     if (is_write_back | !is_pre_indexing) {
         //printf("passei aq");
@@ -841,7 +844,7 @@ void handle_LDR(word_type instrucao) {
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
     word_type effective_base = RN_base_register_value - (RN_base_register_value % 4);
-    write_to_register(get_DataProcessing_RD(instrucao),align_word(read_from_memory_via_databus(effective_base), RN_base_register_value));
+    write_to_register(get_DataProcessing_RD(instrucao),align_word(read_from_memory_via_databus(effective_base, 2), RN_base_register_value));
     RD_destination_register = read_register(get_DataProcessing_RD(instrucao));
     //printf("| RD: 0x%x |\n",RD_destination_register);
     RN_base_register_value = address_com_offset;
@@ -849,45 +852,34 @@ void handle_LDR(word_type instrucao) {
         write_to_register(get_DataProcessing_RN(instrucao), RN_base_register_value);
 }
 
+// TODO: Conferir post-indexing (is_pre_indexing == false) em LDRHW, LDR_HW_signed e LDRB_signed — effective_base esta usando address_com_offset antes de checar pre/post-indexing.
 void handle_STRB(word_type instrucao) {
     half_word_type offset = (!is_bit_25_up(instrucao))? instrucao & 0b00000000000000000000111111111111 : handle_sencond_opperand_register(instrucao);
 
     word_type RN_base_register_value = read_register(get_DataProcessing_RN(instrucao)),
-    address_com_offset,
-    effective_base,
-    old_base = RN_base_register_value;
+    address_com_offset;
+    //effective_base;
+    //old_base = RN_base_register_value;
 
     byte_type RD_destination_register = (byte_type)(read_register(get_DataProcessing_RD(instrucao)) & 0x000000FF);
     bool is_write_back = is_bit_21_up(instrucao),
     is_up = is_bit_23_up(instrucao),
     is_pre_indexing = is_bit_24_up(instrucao);
     address_com_offset = (is_up)? RN_base_register_value + offset : RN_base_register_value - offset;
-    effective_base = address_com_offset - (address_com_offset % 4);
+    //effective_base = address_com_offset - (address_com_offset % 4);
     //printf("RN: 0x%x| RD: 0x%x | Offset: 0x%x| RN + Offset: : 0x%x|\n", RN_base_register_value,RD_destination_register, offset, address_com_offset);
-    word_type old_memory_value = (get_DataProcessing_RD(instrucao) == REG_PC)? read_from_memory_via_databus(RN_base_register_value + 12) : read_from_memory_via_databus(RN_base_register_value);
+    //word_type old_memory_value = (get_DataProcessing_RD(instrucao) == REG_PC)? read_from_memory_via_databus(RN_base_register_value + 12) : read_from_memory_via_databus(RN_base_register_value);
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
-    word_type store_value;
+    word_type store_value = RD_destination_register;
     //printf("RD_destination_register & 0b00000000000000000000000000000011: 0x%2x", RD_destination_register & 0b00000000000000000000000000000011);
-    switch (RN_base_register_value & 0b00000000000000000000000000000011) {
-        case 0:
-            store_value = (old_memory_value & 0xFFFFFF00) | (RD_destination_register);
-            break;
-        case 1:
-            store_value = (old_memory_value & 0xFFFF00FF) | (((word_type)RD_destination_register) << 8);
-            break;
-        case 2:
-            store_value = (old_memory_value & 0xFF00FFFF) | (((word_type)RD_destination_register) << 16);
-            break;
-        case 3:
-            store_value = (old_memory_value & 0x00FFFFFF) | (((word_type)RD_destination_register) << 24);
-            break;
-    }
-
-    (get_DataProcessing_RD(instrucao) == REG_PC)? write_to_memory_via_databus(effective_base + 12, store_value) : write_to_memory_via_databus(effective_base, store_value);
+    (get_DataProcessing_RD(instrucao) == REG_PC)? write_to_memory_via_databus(RN_base_register_value, (byte_type)store_value+ 12, 0) : write_to_memory_via_databus(RN_base_register_value, (byte_type)store_value, 0);
     RN_base_register_value = address_com_offset;
-    if (is_write_back | !is_pre_indexing)
+    //printf("RN_base value: 0x%x | RN_after_value: 0x%x\n",read_register(get_DataProcessing_RN(instrucao)),RN_base_register_value);
+    if (is_write_back | !is_pre_indexing) {
         write_to_register(get_DataProcessing_RN(instrucao), RN_base_register_value);
+        //printf("oi : 0x%x\n\n\n\n",RN_base_register_value);
+    }
 }
 
 void handle_LDRB(word_type instrucao) {
@@ -898,12 +890,14 @@ void handle_LDRB(word_type instrucao) {
     is_up = is_bit_23_up(instrucao),
     is_pre_indexing = is_bit_24_up(instrucao);
     address_com_offset = (is_up)? RN_base_register_value + offset : RN_base_register_value - offset;
-    word_type effective_base = address_com_offset - (address_com_offset % 4);
+    word_type effective_base = address_com_offset;
     //printf("RN: 0x%x| Offset: 0x%x| RN + Offset: : 0x%x| mem value: 0x%x\n\n", RN_base_register_value, offset, address_com_offset,read_from_memory_via_databus(address_com_offset));
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
     word_type shift_value = (RN_base_register_value & 0b00000000000000000000000000000011) * 8;
-    word_type used_value = ((read_from_memory_via_databus(effective_base) & (0x000000FF << shift_value)) >> (shift_value));
+    //printf("curr_shift_val: 0x%x | other: 0%x\n",shift_value, address_com_offset & 0x3);
+    word_type used_value = ((read_from_memory_via_databus(RN_base_register_value, 0)));
+    //printf("used base: 0x%x | effective base: 0x%x\n",used_value, read_from_memory_via_databus(RN_base_register_value, 0));
     write_to_register(get_DataProcessing_RD(instrucao),used_value);
     RN_base_register_value = address_com_offset;
     if (is_write_back | !is_pre_indexing)
@@ -929,20 +923,11 @@ void handle_STRHW(word_type instrucao) {
         RN_base_register_value = address_com_offset;
         effective_base = address_com_offset - (address_com_offset % 4);
     }
-    word_type old_memory_value = (get_DataProcessing_RD(instrucao) == REG_PC)? read_from_memory_via_databus(effective_base + 12) : read_from_memory_via_databus(effective_base);
-    word_type store_value;
     //printf("RD_destination_register & 0b00000000000000000000000000000011: 0x%2x", RD_destination_register & 0b00000000000000000000000000000011);
 
-    switch ((RN_base_register_value & 0x00000003)) {
-        case 0: case 1:
-            store_value = (old_memory_value & 0xFFFF0000) | (RD_destination_register);
-            break;
-        case 2: case 3:
-            store_value = (old_memory_value & 0x0000FFFF) | (((word_type)RD_destination_register) << 16);
-            break;
-    }
     //printf("Store value: 0x%x\n",store_value);
-    (get_DataProcessing_RD(instrucao) == REG_PC)? write_to_memory_via_databus(effective_base + 12, store_value) : write_to_memory_via_databus(effective_base, store_value);
+    word_type OG_RN = RN_base_register_value;
+    (get_DataProcessing_RD(instrucao) == REG_PC)? write_to_memory_via_databus(OG_RN - (OG_RN %2), (half_word_type)RD_destination_register + 12,1) : write_to_memory_via_databus(OG_RN - (OG_RN %2), (half_word_type)RD_destination_register,1);
     RN_base_register_value = address_com_offset;
     if (is_write_back | !is_pre_indexing)
         write_to_register(get_DataProcessing_RN(instrucao), RN_base_register_value);
@@ -956,13 +941,13 @@ void handle_LDRHW(word_type instrucao) {
     is_up = is_bit_23_up(instrucao),
     is_pre_indexing = is_bit_24_up(instrucao);
     address_com_offset = (is_up)? RN_base_register_value + offset : RN_base_register_value - offset;
-    word_type effective_base = address_com_offset - (address_com_offset % 4);
+    word_type effective_base = address_com_offset - (address_com_offset % 2);
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
     //printf("RN: 0x%x| Offset: 0x%x| RN + Offset: : 0x%x| mem value: 0x%x | res value: 0x%x\n", RN_base_register_value, offset, address_com_offset,read_from_memory_via_databus(address_com_offset),;// arrumar um jeito de tranformar 0-1 em 0 e 2-3 em 1 // usar AND pra verificar a 2 casa de bit
     word_type valor_magico = ((((RN_base_register_value & 0x00000003) & 2)>>1))*4*4;
     //printf("valor_magicor value: 0x%x\n",valor_magico);
-    write_to_register(get_DataProcessing_RD(instrucao),(read_from_memory_via_databus(effective_base) & (0x0000FFFF << (valor_magico))) >> (valor_magico));
+    write_to_register(get_DataProcessing_RD(instrucao),(read_from_memory_via_databus(RN_base_register_value,1)));
     RN_base_register_value = address_com_offset;
     if (is_write_back | !is_pre_indexing)
         write_to_register(get_DataProcessing_RN(instrucao), RN_base_register_value);
@@ -993,13 +978,13 @@ void handle_LDR_HW_signed(word_type instrucao) {
     is_up = is_bit_23_up(instrucao),
     is_pre_indexing = is_bit_24_up(instrucao);
     address_com_offset = (is_up)? RN_base_register_value + offset : RN_base_register_value - offset;
-    word_type effective_base = address_com_offset - (address_com_offset % 4);
+    word_type effective_base = address_com_offset - (address_com_offset % 2);
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
     //printf("RN: 0x%x| Offset: 0x%x| RN + Offset: : 0x%x| mem value: 0x%x | res value: 0x%x\n", RN_base_register_value, offset, address_com_offset,read_from_memory_via_databus(address_com_offset),;// arrumar um jeito de tranformar 0-1 em 0 e 2-3 em 1 // usar AND pra verificar a 2 casa de bit
-    word_type valor_magico = ((((RN_base_register_value & 0x00000003) & 2)>>1))*4*4;
+    //word_type valor_magico = ((((RN_base_register_value & 0x00000003) & 2)>>1))*4*4;
     //printf("valor_magicor value: 0x%x\n",valor_magico);
-    word_type valor_a_ser_escrito = (read_from_memory_via_databus(effective_base) & (0x0000FFFF << (valor_magico))) >> (valor_magico);
+    word_type valor_a_ser_escrito = (read_from_memory_via_databus(RN_base_register_value,1));
     if (valor_a_ser_escrito&0x8000)
         valor_a_ser_escrito|= 0xFFFF0000;
     write_to_register(get_DataProcessing_RD(instrucao),valor_a_ser_escrito);
@@ -1033,12 +1018,12 @@ void handle_LDRB_signed(word_type instrucao) {
     is_up = is_bit_23_up(instrucao),
     is_pre_indexing = is_bit_24_up(instrucao);
     address_com_offset = (is_up)? RN_base_register_value + offset : RN_base_register_value - offset;
-    word_type effective_base = address_com_offset - (address_com_offset % 4);
+    word_type effective_base = address_com_offset;
     //printf("\nRN: 0x%x| RD: 0x%x | Offset: 0x%x| RN + Offset: : 0x%x| old_mem_val: 0x%x| RN+offset val: 0x%x | effective base: 0x%x | effective val: 0x%x|\n", RN_base_register_value,0, offset, address_com_offset, 1,read_from_memory_via_databus(address_com_offset), effective_base, read_from_memory_via_databus(effective_base));
     if (is_pre_indexing)
         RN_base_register_value = address_com_offset;
-    word_type valor_a_ser_escrito = ((read_from_memory_via_databus(effective_base) & (0x000000FF << ((RN_base_register_value & 0b00000000000000000000000000000011) * 8)))) >> ((RN_base_register_value & 0b00000000000000000000000000000011) * 8);
-
+    word_type valor_a_ser_escrito = ((read_from_memory_via_databus(effective_base,0)));
+    //word_type used_value = ((read_from_memory_via_databus(RN_base_register_value, 0)));
     //printf("val: %x\n",valor_a_ser_escrito);
     if (valor_a_ser_escrito&0b10000000)
         valor_a_ser_escrito|= 0xFFFFFF00;
@@ -1054,12 +1039,12 @@ void handle_SWP(word_type instrucao) {
     word_type RM = read_register(get_DataProcessing_2d_operand_register(instrucao));
     byte_type offset = (RN_endereco % 4);
     word_type temp_RN = RN_endereco - offset;
-    word_type temporary_RN_value = read_from_memory_via_databus(temp_RN);
+    word_type temporary_RN_value = read_from_memory_via_databus(temp_RN,2);
     __asm ("ROR %b[inputiii], %k[result]"
               : [result] "+r" (temporary_RN_value)
               : [inputiii] "c" (offset*8));
     write_to_register(get_DataProcessing_RD(instrucao), temporary_RN_value);
-    write_to_memory_via_databus(RN_endereco - (RN_endereco%4),RM);
+    write_to_memory_via_databus(RN_endereco - (RN_endereco%4),RM, 2);
 }
 void handle_SWPB(word_type instrucao) {
     word_type RN_endereco = read_register(get_DataProcessing_RN(instrucao));
@@ -1067,9 +1052,10 @@ void handle_SWPB(word_type instrucao) {
     word_type RM = read_register(get_DataProcessing_2d_operand_register(instrucao));
     byte_type offset = (RN_endereco % 4);
     word_type temp_RN = RN_endereco - offset;
-    word_type temporary_RN_value = read_from_memory_via_databus(temp_RN);
+    word_type temporary_RN_value = read_from_memory_via_databus(temp_RN,2);
 
     byte_type valor_RN = ((temporary_RN_value & ((0x000000FF)<<(offset*8)))>>((offset*8)));
+    //printf("off: 0x%x\n",RM);
     switch (offset) {
         case 0:
             temporary_RN_value &= 0xFFFFFF00;
@@ -1086,9 +1072,12 @@ void handle_SWPB(word_type instrucao) {
     }
 
     word_type new_RN_value = (temporary_RN_value | ((RM & 0x000000FF)<<(offset*8)));
+
+    //printf("new_RN: 0x%x\n", new_RN_value);
     write_to_register(get_DataProcessing_RD(instrucao), valor_RN);
-    write_to_memory_via_databus(RN_endereco - (RN_endereco%4),new_RN_value);
+    write_to_memory_via_databus(RN_endereco, (byte_type)((((RM & 0x000000FF)<<(offset*8)))>>(offset*8)), 0);
 }
+// TODO: Implementar os stubs restantes para fechar o ARM antes do THUMB: MRS/MSR, BX, LDM/STM, B/BL e SWI.
 byte_type arm_instruction_bus(word_type instrucao) {
     // MRS
     if ((instrucao & 0b00001111101111110000111111111111) == 0b00000001000011110000000000000000) {

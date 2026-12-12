@@ -1,25 +1,25 @@
 #ifndef C_GBOYADVANCED_MEMORY_H
 #define C_GBOYADVANCED_MEMORY_H
 #include "glossary.h"
-
+#include <stdio.h>
 typedef struct GeneralInternalMemory {
-    word_type SystemROM [16 * kbytes_nmbr];
-    word_type WorkRAM_on_board[256 * kbytes_nmbr];
-    word_type WorkRAM_on_chip[32 * kbytes_nmbr];
-    word_type IO_Registers[0x3FF];
+    byte_type SystemROM [16 * kbytes_nmbr];
+    byte_type WorkRAM_on_board[256 * kbytes_nmbr];
+    byte_type WorkRAM_on_chip[32 * kbytes_nmbr];
+    byte_type IO_Registers[0x400];
 }GeneralInternalMemory;
 
 typedef struct InternalDisplayMemory {
-    word_type BG_OBJ_Pallete[kbytes_nmbr];
-    word_type VRAM[96 * kbytes_nmbr];
-    word_type OAM_obj_attributes[kbytes_nmbr];
+    byte_type BG_OBJ_Pallete[kbytes_nmbr];
+    byte_type VRAM[96 * kbytes_nmbr];
+    byte_type OAM_obj_attributes[kbytes_nmbr];
 }InternalDisplayMemory;
 
 typedef struct GamePakMemory {
-    word_type game_pak_ROM_slot0[0x09FFFFFF - 0x08000000];
-    word_type game_pak_ROM_slot1[0x09FFFFFF - 0x08000000];
-    word_type game_pak_ROM_slot2[0x09FFFFFF - 0x08000000];
-    word_type game_pak_SRAM[0x10000];
+    byte_type game_pak_ROM_slot0[0x0A000000 - 0x08000000];
+    byte_type game_pak_ROM_slot1[0x0A000000 - 0x08000000];
+    byte_type game_pak_ROM_slot2[0x0A000000 - 0x08000000];
+    byte_type game_pak_SRAM[0x10000];
 }GamePakMemory;
 
 /*
@@ -62,7 +62,7 @@ typedef struct MemoryGroup{
     GamePakMemory game_pak_memory;
 } MemoryGroup;
 
-void write_to_memory_via_databus(word_type address, word_type value);
-word_type read_from_memory_via_databus(word_type address);
+void write_to_memory_via_databus(word_type address, word_type value, byte_type tipagem_da_variavel);
+word_type read_from_memory_via_databus(word_type address, byte_type tipagem_da_variavel);
 void startup_sequence_memory();
 #endif //C_GBOYADVANCED_MEMORY_H

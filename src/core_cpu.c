@@ -20,7 +20,6 @@ void startup_sequence_cpu() {
     cpu.irq_registers.SPSR = 0;
 
     cpu.fiq_registers.SPSR= 0;
-
 }
 void set_current_condition(byte_type cond) {
     //cpu.curr_func_conditon = cond;
@@ -61,7 +60,8 @@ void write_to_register(byte_type nbr_reg, word_type variable) {
         case 0:
             if (nbr_reg == 15)
                 cpu.curr_PC = variable;
-            cpu.reg_0_to_14_user[nbr_reg] = variable;
+            else
+                cpu.reg_0_to_14_user[nbr_reg] = variable;
             break;
         case 1:
             if (nbr_reg<8)
@@ -143,6 +143,7 @@ word_type read_register(byte_type nbr_reg) {
             return (cpu.curr_PC);
     }
 }
+// TODO: Antes do THUMB, ajustar write_to_register_thumb e read_register_thumb para 32 bits (word_type) — em THUMB apenas os opcodes tem 16 bits, os registradores continuam sendo 32 bits.
 void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
     switch (cpu.curr_mode) {
         case 0:
@@ -232,8 +233,11 @@ half_word_type read_register_thumb(byte_type nbr_reg) {
     }
 }
 
+// TODO: Usar new_selected_mode para atualizar cpu.curr_mode e os bits M[4:0] do CPSR, sem misturar troca normal de modo com copia/restauracao de SPSR.
 void transfer_registers_on_mode_change(byte_type new_selected_mode) {
-    if (cpu.curr_mode != USER) {
+    if (cpu.curr_mode != SYSTEM
+
+    ) {
         switch (cpu.curr_mode) {
             case 1:
                 cpu.CPSR = cpu.fiq_registers.SPSR;

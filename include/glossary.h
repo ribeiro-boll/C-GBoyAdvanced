@@ -17,13 +17,19 @@
 #define kbytes_nmbr 1024
 
 // CPU MODES
+#define SYSTEM 0x1F
+#define FIQ 0x11
+#define SUPERVISOR 0x13
+#define ABORT 0x17
+#define IRQ 0x12
+#define UNDEFINED 0x1B
 
-#define USER 0
-#define FIQ 1
-#define SUPERVISOR 2
-#define ABORT 3
-#define IRQ 4
-#define UNDEFINED 5
+#define SYSTEM_internal_order 0
+#define FIQ_internal_order 1
+#define SUPERVISOR_internal_order 0x13
+#define ABORT_internal_order 0x17
+#define IRQ_internal_order 0x12
+#define UNDEFINED_internal_order 0x1B
 
 // REGISTERS DEFINITIONS
 
