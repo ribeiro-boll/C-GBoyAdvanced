@@ -24,13 +24,6 @@
 #define IRQ 0x12
 #define UNDEFINED 0x1B
 
-#define SYSTEM_internal_order 0
-#define FIQ_internal_order 1
-#define SUPERVISOR_internal_order 0x13
-#define ABORT_internal_order 0x17
-#define IRQ_internal_order 0x12
-#define UNDEFINED_internal_order 0x1B
-
 // REGISTERS DEFINITIONS
 
 #define REG_SP 13

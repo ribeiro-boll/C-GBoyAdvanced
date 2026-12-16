@@ -7,19 +7,48 @@ void startup_sequence_cpu() {
     cpu.CPSR = 0;
 //    cpu.curr_func_conditon = 0;
     cpu.curr_PC = 0;
+    cpu.reg_0_to_14_user[0] = 0;
+    cpu.reg_0_to_14_user[1] = 0;
+    cpu.reg_0_to_14_user[2] = 0;
+    cpu.reg_0_to_14_user[3] = 0;
+    cpu.reg_0_to_14_user[4] = 0;
+    cpu.reg_0_to_14_user[5] = 0;
+    cpu.reg_0_to_14_user[6] = 0;
+    cpu.reg_0_to_14_user[7] = 0;
+    cpu.reg_0_to_14_user[8] = 0;
+    cpu.reg_0_to_14_user[9] = 0;
+    cpu.reg_0_to_14_user[10] = 0;
+    cpu.reg_0_to_14_user[11] = 0;
+    cpu.reg_0_to_14_user[12] = 0;
+    cpu.reg_0_to_14_user[13] = 0;
+    cpu.reg_0_to_14_user[14] = 0;
+
     cpu.is_in_thumb_mode = false;
 
-    cpu.abt_registers.SPSR = 0;
-
     cpu.svc_registers.SPSR = 0;
+    cpu.svc_registers.reg_13_14[0] = 0;
+    cpu.svc_registers.reg_13_14[1] = 0;
 
     cpu.abt_registers.SPSR = 0;
+    cpu.abt_registers.reg_13_14[0] = 0;
+    cpu.abt_registers.reg_13_14[1] = 0;
 
     cpu.und_registers.SPSR = 0;
+    cpu.und_registers.reg_13_14[0] = 0;
+    cpu.und_registers.reg_13_14[1] = 0;
 
     cpu.irq_registers.SPSR = 0;
+    cpu.irq_registers.reg_13_14[0] = 0;
+    cpu.irq_registers.reg_13_14[1] = 0;
 
     cpu.fiq_registers.SPSR= 0;
+    cpu.fiq_registers.reg_8_to_14[0] = 0;
+    cpu.fiq_registers.reg_8_to_14[1] = 0;
+    cpu.fiq_registers.reg_8_to_14[2] = 0;
+    cpu.fiq_registers.reg_8_to_14[3] = 0;
+    cpu.fiq_registers.reg_8_to_14[4] = 0;
+    cpu.fiq_registers.reg_8_to_14[5] = 0;
+    cpu.fiq_registers.reg_8_to_14[6] = 0;
 }
 void set_current_condition(byte_type cond) {
     //cpu.curr_func_conditon = cond;
@@ -54,16 +83,25 @@ System/User FIQ       Supervisor Abort     IRQ       Undefined
 
 0- user | 1-FIQ | 2- supervisor | 3- abort | 4- IRQ | 5- undefined
 
+// CPU MODES
+#define SYSTEM 0x1F
+#define FIQ 0x11
+#define SUPERVISOR 0x13
+#define ABORT 0x17
+#define IRQ 0x12
+#define UNDEFINED 0x1B
+
+
 */
 void write_to_register(byte_type nbr_reg, word_type variable) {
-    switch (cpu.curr_mode) {
-        case 0:
+    switch (cpu.CPSR & 0b11111) {
+        case SYSTEM:
             if (nbr_reg == 15)
                 cpu.curr_PC = variable;
             else
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             break;
-        case 1:
+        case FIQ:
             if (nbr_reg<8)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -71,7 +109,7 @@ void write_to_register(byte_type nbr_reg, word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 2:
+        case SUPERVISOR:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -79,7 +117,7 @@ void write_to_register(byte_type nbr_reg, word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 3:
+        case ABORT:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -87,7 +125,7 @@ void write_to_register(byte_type nbr_reg, word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 4:
+        case IRQ:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -95,7 +133,7 @@ void write_to_register(byte_type nbr_reg, word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 5:
+        case UNDEFINED:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -106,36 +144,36 @@ void write_to_register(byte_type nbr_reg, word_type variable) {
     }
 }
 word_type read_register(byte_type nbr_reg) {
-    switch (cpu.curr_mode) {
-        case 0:
+    switch (cpu.CPSR & 0b11111) {
+        case SYSTEM:
             if (nbr_reg == 15)
                 return (cpu.curr_PC);
             return cpu.reg_0_to_14_user[nbr_reg];
-        case 1:
+        case FIQ:
             if (nbr_reg<8)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.fiq_registers.reg_8_to_14[nbr_reg-8];
             return (cpu.curr_PC);
-        case 2:
+        case SUPERVISOR:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.svc_registers.reg_13_14[nbr_reg-13];
             return (cpu.curr_PC);
-        case 3:
+        case ABORT:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.abt_registers.reg_13_14[nbr_reg-13];
             return (cpu.curr_PC);
-        case 4:
+        case IRQ:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.irq_registers.reg_13_14[nbr_reg-13];
             return (cpu.curr_PC);
-        case 5:
+        case UNDEFINED:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
@@ -145,14 +183,14 @@ word_type read_register(byte_type nbr_reg) {
 }
 // TODO: Antes do THUMB, ajustar write_to_register_thumb e read_register_thumb para 32 bits (word_type) — em THUMB apenas os opcodes tem 16 bits, os registradores continuam sendo 32 bits.
 void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
-    switch (cpu.curr_mode) {
-        case 0:
+    switch (cpu.CPSR & 0b11111) {
+        case SYSTEM:
             if (nbr_reg == 15)
                 cpu.curr_PC = variable;
             else
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             break;
-        case 1:
+        case FIQ:
             if (nbr_reg<8)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -160,7 +198,7 @@ void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 2:
+        case SUPERVISOR:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -168,7 +206,7 @@ void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 3:
+        case ABORT:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -176,7 +214,7 @@ void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 4:
+        case IRQ:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -184,7 +222,7 @@ void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
             else
                 cpu.curr_PC = variable;
             break;
-        case 5:
+        case UNDEFINED:
             if (nbr_reg<13)
                 cpu.reg_0_to_14_user[nbr_reg] = variable;
             else if (nbr_reg<15)
@@ -194,37 +232,38 @@ void write_to_register_thumb(byte_type nbr_reg, half_word_type variable) {
             break;
     }
 }
+
 half_word_type read_register_thumb(byte_type nbr_reg) {
-    switch (cpu.curr_mode) {
-        case 0:
+    switch (cpu.CPSR & 0b11111) {
+        case SYSTEM:
             if (nbr_reg == 15)
                 return ((half_word_type)(cpu.curr_PC));
             return cpu.reg_0_to_14_user[nbr_reg];
-        case 1:
+        case FIQ:
             if (nbr_reg<8)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.fiq_registers.reg_8_to_14[nbr_reg-8];
             return ((half_word_type)(cpu.curr_PC));
-        case 2:
+        case SUPERVISOR:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.svc_registers.reg_13_14[nbr_reg-13];
             return ((half_word_type)(cpu.curr_PC));
-        case 3:
+        case ABORT:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.abt_registers.reg_13_14[nbr_reg-13];
             return ((half_word_type)(cpu.curr_PC));
-        case 4:
+        case IRQ:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
                 return cpu.irq_registers.reg_13_14[nbr_reg-13];
             return ((half_word_type)(cpu.curr_PC));
-        case 5:
+        case UNDEFINED:
             if (nbr_reg<13)
                 return cpu.reg_0_to_14_user[nbr_reg];
             if (nbr_reg<15)
@@ -233,47 +272,42 @@ half_word_type read_register_thumb(byte_type nbr_reg) {
     }
 }
 
-// TODO: Usar new_selected_mode para atualizar cpu.curr_mode e os bits M[4:0] do CPSR, sem misturar troca normal de modo com copia/restauracao de SPSR.
-void transfer_registers_on_mode_change(byte_type new_selected_mode) {
-    if (cpu.curr_mode != SYSTEM
-
-    ) {
-        switch (cpu.curr_mode) {
-            case 1:
-                cpu.CPSR = cpu.fiq_registers.SPSR;
-                break;
-            case 2:
-                cpu.CPSR = cpu.svc_registers.SPSR;
-                break;
-            case 3:
-                cpu.CPSR = cpu.abt_registers.SPSR;
-                break;
-            case 4:
-                cpu.CPSR = cpu.irq_registers.SPSR;
-                break;
-            case 5:
-                cpu.CPSR = cpu.und_registers.SPSR;
-                break;
-        }
+word_type get_curr_SPSR() {
+    switch (cpu.CPSR & 0b11111) {
+        case FIQ:
+            return cpu.fiq_registers.SPSR;
+        case SUPERVISOR:
+            return cpu.svc_registers.SPSR;
+        case ABORT:
+            return cpu.abt_registers.SPSR;
+        case IRQ:
+            return cpu.irq_registers.SPSR;
+        case UNDEFINED:
+            return cpu.und_registers.SPSR;;
     }
-    else {
-        switch (cpu.curr_mode) {
-            case 1:
-                cpu.fiq_registers.SPSR = cpu.CPSR;
-                break;
-            case 2:
-                cpu.svc_registers.SPSR = cpu.CPSR;;
-                break;
-            case 3:
-                cpu.abt_registers.SPSR = cpu.CPSR;;
-                break;
-            case 4:
-                cpu.irq_registers.SPSR = cpu.CPSR;;
-                break;
-            case 5:
-                cpu.und_registers.SPSR = cpu.CPSR;;
-                break;
-        }
+}
+word_type get_CPSR() {
+    return cpu.CPSR;
+}
+
+byte_type get_curr_mode() {
+    return cpu.CPSR & 0b11111;
+}
+void write_to_CPSR(word_type new_CPSR) {
+    cpu.CPSR = new_CPSR;
+}
+void write_to_SPSR(word_type new_SPSR) {
+    switch (cpu.CPSR & 0b11111) {
+        case FIQ:
+            cpu.fiq_registers.SPSR = new_SPSR; break;
+        case SUPERVISOR:
+            cpu.svc_registers.SPSR = new_SPSR; break;
+        case ABORT:
+            cpu.abt_registers.SPSR = new_SPSR; break;
+        case IRQ:
+            cpu.irq_registers.SPSR = new_SPSR; break;
+        case UNDEFINED:
+            cpu.und_registers.SPSR = new_SPSR; break;
     }
 }
 
@@ -308,22 +342,41 @@ bool is_flag_C_on() {
 bool is_flag_V_on() {
     return (cpu.CPSR & 0b00010000000000000000000000000000)? true : false;
 }
+void write_CPSR_to_SPSR() {
+    switch (cpu.CPSR & 0b11111) {
+        case FIQ:
+            cpu.fiq_registers.SPSR = cpu.CPSR;
+            break;
+        case SUPERVISOR:
+            cpu.svc_registers.SPSR = cpu.CPSR;
+            break;
+        case ABORT:
+            cpu.abt_registers.SPSR = cpu.CPSR;
+            break;
+        case IRQ:
+            cpu.irq_registers.SPSR = cpu.CPSR;
+            break;
+        case UNDEFINED:
+            cpu.und_registers.SPSR = cpu.CPSR;
+            break;
+    }
+}
 // 0-user | 1-FIQ | 2-supervisor | 3-abort | 4-IRQ | 5-undefined
 void write_SPSR_to_CPSR() {
-    switch (cpu.curr_mode) {
-        case 1:
+    switch (cpu.CPSR & 0b11111) {
+        case FIQ:
             cpu.CPSR = cpu.fiq_registers.SPSR;
             break;
-        case 2:
+        case SUPERVISOR:
             cpu.CPSR = cpu.svc_registers.SPSR;
             break;
-        case 3:
+        case ABORT:
             cpu.CPSR = cpu.abt_registers.SPSR;
             break;
-        case 4:
+        case IRQ:
             cpu.CPSR = cpu.irq_registers.SPSR;
             break;
-        case 5:
+        case UNDEFINED:
             cpu.CPSR = cpu.und_registers.SPSR;
             break;
     }

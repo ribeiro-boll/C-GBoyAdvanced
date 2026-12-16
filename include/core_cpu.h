@@ -112,7 +112,11 @@ void flip_flag_C(bool on_or_off);
 void flip_flag_V(bool on_or_off);
 
 void write_SPSR_to_CPSR();
-
+byte_type get_curr_mode();
+word_type get_curr_SPSR();
+word_type get_CPSR();
+void write_to_CPSR(word_type new_CPSR);
+void write_to_SPSR(word_type new_SPSR);
 
 bool is_flag_N_on();
 bool is_flag_Z_on();

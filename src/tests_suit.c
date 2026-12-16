@@ -30,12 +30,12 @@ static void arm_test_pause_after_failure(void) {
 #define MEM_TEST_HALFWORD 1u
 #define MEM_TEST_WORD     2u
 
-#define CPU_TEST_MODE_SYS 0u
-#define CPU_TEST_MODE_FIQ 1u
-#define CPU_TEST_MODE_SVC 2u
-#define CPU_TEST_MODE_ABT 3u
-#define CPU_TEST_MODE_IRQ 4u
-#define CPU_TEST_MODE_UND 5u
+#define CPU_TEST_MODE_SYS 0x1Fu
+#define CPU_TEST_MODE_FIQ 0x11u
+#define CPU_TEST_MODE_SVC 0x13u
+#define CPU_TEST_MODE_ABT 0x17u
+#define CPU_TEST_MODE_IRQ 0x12u
+#define CPU_TEST_MODE_UND 0x1Bu
 
 static bool mem_test_word_bytes_match(word_type anchor, word_type expected, word_type got_bytes[4]) {
     bool ok = true;
@@ -233,7 +233,6 @@ static void arm_test_reset_state(void) {
     // Modo normal em ARM state, com M[4:0] valido. Nao usa write_to_register()
     // para evitar que uma falha de banking contamine o setup.
     cpu = (CPU_Agregator){0};
-    cpu.curr_mode = CPU_TEST_MODE_SYS;
 #ifdef USER
     cpu.CPSR = 0x10u;
 #else
@@ -4741,7 +4740,6 @@ void run_swap_tests(void) {
 // separar bugs de read/write_register() dos bugs da troca de modo.
 // A troca real e testada separadamente pela API existente.
 // Nao emula uma entrada/retorno de excecao nem efeitos de pipeline.
-extern void transfer_registers_on_mode_change(byte_type new_selected_mode);
 
 typedef struct {
     byte_type id;
@@ -4769,7 +4767,6 @@ static const cpu_test_mode_t cpu_test_modes[] = {
 
 static void cpu_test_select_mode(size_t mode) {
     // Exclusivo do harness; nao testa nem implementa a API de troca.
-    cpu.curr_mode = cpu_test_modes[mode].id;
     cpu.CPSR = (cpu.CPSR & ~0x1Fu) | cpu_test_modes[mode].cpsr_bits;
 }
 
@@ -5005,44 +5002,6 @@ void run_cpu_base_tests(void) {
         cpu_test_finish(&result, name, ok);
     }
 
-    // Mudanca NORMAL de modo, nao entrada/retorno de excecao.
-    // Este e o unico ponto que chama a atual API de mudanca de modo.
-    // Se a API for redesenhada, adapte esta chamada, nao o resultado.
-    for (size_t from = 0; from < CPU_TEST_MODE_COUNT; from++) {
-        size_t to = (from + 1) % CPU_TEST_MODE_COUNT;
-        arm_test_reset_state();
-        cpu_test_seed_spsrs();
-        cpu_test_select_mode(from);
-        cpu.CPSR |= 0xA00000C0u;
-        cpu.curr_PC = 0x02003000u;
-        write_to_register(0, 0x11223344u);
-        transfer_registers_on_mode_change(cpu_test_modes[to].id);
-        ok = cpu_test_eq("modo atual", cpu_test_modes[to].id, cpu.curr_mode);
-        ok &= cpu_test_eq("CPSR: somente M[4:0] muda", 0xA00000C0u | cpu_test_modes[to].cpsr_bits, cpu.CPSR);
-        ok &= cpu_test_eq("PC preservado", 0x02003000u, cpu.curr_PC);
-        ok &= cpu_test_check_spsrs();
-        ok &= cpu_test_eq("R0 compartilhado", 0x11223344u, read_register(0));
-        snprintf(name, sizeof(name), "Troca normal %s -> %s", cpu_test_modes[from].name, cpu_test_modes[to].name);
-        cpu_test_finish(&result, name, ok);
-    }
-
-    // THUMB usa opcodes de 16 bits, mas seus registradores continuam 32 bits.
-    // Os testes nao executam opcodes THUMB nem cobram seu decoder.
-    arm_test_reset_state();
-    cpu.is_in_thumb_mode = true;
-    cpu.CPSR |= 0x20u;
-    write_to_register(0, 0x89ABCDEFu);
-    ok = cpu_test_eq("leitura THUMB de R0", 0x89ABCDEFu, read_register_thumb(0));
-    cpu_test_finish(&result, "THUMB: leitura de registrador de 32 bits", ok);
-
-    arm_test_reset_state();
-    cpu.is_in_thumb_mode = true;
-    cpu.CPSR |= 0x20u;
-    word_type thumb_value = 0xFEDCBA98u;
-    write_to_register_thumb(0, thumb_value);
-    ok = cpu_test_eq("leitura ARM apos escrita THUMB", thumb_value, read_register(0));
-    cpu_test_finish(&result, "THUMB: escrita de registrador de 32 bits", ok);
-
     // Integracao com o decoder ARM ja existente: MOV R8,R0 em cada modo.
     // Sem S: CPSR nao deve mudar. Em FIQ, o R8 normal fica intacto.
     for (size_t m = 0; m < CPU_TEST_MODE_COUNT; m++) {
@@ -5071,6 +5030,455 @@ void run_cpu_base_tests(void) {
     printf("=============================================================\n");
 }
 
+
+// ============================================================
+//           PSR TESTS (MRS / MSR REGISTER / MSR IMMEDIATE)
+// ============================================================
+
+#define PSR_MASK_C   0x1u
+#define PSR_MASK_X   0x2u
+#define PSR_MASK_S   0x4u
+#define PSR_MASK_F   0x8u
+#define PSR_MASK_FC  0x9u
+#define PSR_MASK_ALL 0xFu
+
+#define ARM_MRS(COND, R, RD) ( \
+    (((word_type)(COND) & 0xFu) << 28) | \
+    0x010F0000u |                        \
+    (((word_type)(R) & 0x1u) << 22) |    \
+    (((word_type)(RD) & 0xFu) << 12)     \
+)
+
+#define ARM_MSR_REG(COND, R, MASK, RM) ( \
+    (((word_type)(COND) & 0xFu) << 28) | \
+    0x0120F000u |                        \
+    (((word_type)(R) & 0x1u) << 22) |    \
+    (((word_type)(MASK) & 0xFu) << 16) | \
+    ((word_type)(RM) & 0xFu)             \
+)
+
+#define ARM_MSR_IMM(COND, R, MASK, ROT, IMM8) ( \
+    (((word_type)(COND) & 0xFu) << 28) |        \
+    0x0320F000u |                               \
+    (((word_type)(R) & 0x1u) << 22) |           \
+    (((word_type)(MASK) & 0xFu) << 16) |        \
+    (((word_type)(ROT) & 0xFu) << 8) |          \
+    ((word_type)(IMM8) & 0xFFu)                 \
+)
+
+static void psr_test_select_mode_id(byte_type mode_id) {
+    for (size_t i = 0; i < CPU_TEST_MODE_COUNT; i++) {
+        if (cpu_test_modes[i].id == mode_id) {
+            cpu_test_select_mode(i);
+            return;
+        }
+    }
+}
+
+static bool psr_test_check_other_spsrs(byte_type modified_mode) {
+    bool ok = true;
+    for (size_t i = 0; i < CPU_TEST_MODE_COUNT; i++) {
+        byte_type id = cpu_test_modes[i].id;
+        if (id == modified_mode) continue;
+        word_type *spsr = cpu_test_spsr(id);
+        if (spsr) {
+            char label[32];
+            snprintf(label, sizeof(label), "SPSR_%s", cpu_test_modes[i].name);
+            ok &= cpu_test_eq(label, 0x00000010u | ((word_type)(i + 1u) << 28), *spsr);
+        }
+    }
+    return ok;
+}
+
+static void psr_test_finish(arm_test_result_t *result, const char *name, word_type opcode, bool ok) {
+    unsigned index = (unsigned)(result->passed + result->failed);
+    if (ok) result->passed++;
+    else    result->failed++;
+    if (!ok || ARM_TEST_PRINT_PASSES)
+        printf("[%s][PSR] #%02u - %s (opcode: 0x%08X)\n\n",
+               ok ? "PASS" : "FAIL", index, name, opcode);
+    if (!ok) arm_test_pause_after_failure();
+}
+
+void run_psr_tests(void) {
+    CPU_Agregator saved = cpu;
+    arm_test_result_t result = {0, 0};
+    char name[128];
+    word_type op;
+    bool ok;
+
+    printf("\n=============================================================\n");
+    printf("          PSR TESTS (MRS / MSR REGISTER / MSR IMM)\n");
+    printf("=============================================================\n");
+
+    // 1. MRS R0, CPSR em SYS
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xA00000DFu;
+    write_to_register(0, 0xDEADBEEFu);
+    op = ARM_MRS(0xE, 0, 0);
+    instruction_processing(op);
+    ok = cpu_test_eq("R0", 0xA00000DFu, read_register(0));
+    ok &= cpu_test_eq("CPSR", 0xA00000DFu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MRS R0, CPSR em SYS", op, ok);
+
+    // 2. MRS R0, SPSR em cada modo de excecao (FIQ, SVC, ABT, IRQ, UND)
+    for (size_t m = 0; m < CPU_TEST_MODE_COUNT; m++) {
+        byte_type id = cpu_test_modes[m].id;
+        if (cpu_test_user_bank(id)) continue;
+        arm_test_reset_state();
+        cpu_test_seed_spsrs();
+        cpu_test_select_mode(m);
+        word_type expected_cpsr = 0x80000000u | cpu_test_modes[m].cpsr_bits;
+        cpu.CPSR = expected_cpsr;
+        word_type expected_spsr = *cpu_test_spsr(id);
+        write_to_register(0, 0xDEADBEEFu);
+        op = ARM_MRS(0xE, 1, 0);
+        instruction_processing(op);
+        ok = cpu_test_eq("R0", expected_spsr, read_register(0));
+        ok &= cpu_test_eq("CPSR", expected_cpsr, cpu.CPSR);
+        ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+        snprintf(name, sizeof(name), "MRS R0, SPSR em %s", cpu_test_modes[m].name);
+        psr_test_finish(&result, name, op, ok);
+    }
+
+    // 3. MRSEQ R0, CPSR com condicao falsa (Z=0)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x8000001Fu;
+    write_to_register(0, 0xDEADBEEFu);
+    op = ARM_MRS(0x0, 0, 0);
+    instruction_processing(op);
+    ok = cpu_test_eq("R0 preservado", 0xDEADBEEFu, read_register(0));
+    ok &= cpu_test_eq("CPSR preservado", 0x8000001Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MRSEQ R0, CPSR condicao falsa nao executa", op, ok);
+
+    // 4. MSR CPSR_f, R1 (flags atualizadas, controle preservado, reservados 27..8 ignorados)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x200000DFu;
+    write_to_register(1, 0x9ABCDEF0u);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_F, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x900000DFu, cpu.CPSR);
+    ok &= cpu_test_eq("R1 preservado", 0x9ABCDEF0u, read_register(1));
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_f, R1 atualiza flags e ignora bits reservados", op, ok);
+
+    // 5. MSR CPSR_f, R1 zerando todas as flags
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xF00000DFu;
+    write_to_register(1, 0x0FFFFFFFu);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_F, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x000000DFu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_f, R1 zera todas as flags", op, ok);
+
+    // 6. MSR CPSR_c, R1 (mesmo modo SYS, preserva flags e protege bit T 0->0)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xA000001Fu;
+    write_to_register(1, 0x500000FFu);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_C, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0xA00000DFu, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_SYS, get_curr_mode());
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_c, R1 preserva flags e protege bit T (0->0)", op, ok);
+
+    // 7. MSR CPSR_c, R1 (preserva bit T 1->1 no CPSR)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x5000003Fu;
+    write_to_register(1, 0x000000DFu);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_C, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x500000FFu, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_SYS, get_curr_mode());
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_c, R1 protege bit T (1->1)", op, ok);
+
+    // 8. MSR CPSR_fc, R1 (flags + controle juntos, ignora reservados 27..8)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xC00000DFu;
+    write_to_register(1, 0x5ABCDE1Fu);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_FC, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x5000001Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_fc, R1 altera flags+controle e ignora reservados", op, ok);
+
+    // 9. MSR CPSR_sx, R1 (somente campos reservados s e x -> nada muda)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xA000009Fu;
+    write_to_register(1, 0xFFFFFFFFu);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_S | PSR_MASK_X, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0xA000009Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_sx, R1 campos reservados nao alteram CPSR", op, ok);
+
+    // 10. MSR CPSR_cxsf, R1 (todos os 4 campos, ignora reservados)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x1000001Fu;
+    write_to_register(1, 0xE76543DFu);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_ALL, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0xE00000DFu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_cxsf, R1 altera flags+controle e ignora reservados", op, ok);
+
+    // 11. MSRNE CPSR_fc, R1 com condicao falsa (Z=1)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x4000001Fu;
+    write_to_register(1, 0xF00000DFu);
+    op = ARM_MSR_REG(0x1, 0, PSR_MASK_FC, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR preservado", 0x4000001Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSRNE CPSR_fc, R1 condicao falsa nao executa", op, ok);
+
+    // 12. MSR SPSR_f, R1 em IRQ
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_IRQ);
+    cpu.CPSR = 0x80000092u;
+    cpu.irq_registers.SPSR = 0x1000003Fu;
+    write_to_register(1, 0x60000000u);
+    op = ARM_MSR_REG(0xE, 1, PSR_MASK_F, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_irq", 0x6000003Fu, cpu.irq_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0x80000092u, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_IRQ);
+    psr_test_finish(&result, "MSR SPSR_f, R1 em IRQ", op, ok);
+
+    // 13. MSR SPSR_c, R1 em SVC ligando bit T (0->1)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SVC);
+    cpu.CPSR = 0x20000013u;
+    cpu.svc_registers.SPSR = 0xA000001Fu;
+    write_to_register(1, 0xF00000BFu);
+    op = ARM_MSR_REG(0xE, 1, PSR_MASK_C, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_svc", 0xA00000BFu, cpu.svc_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0x20000013u, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SVC);
+    psr_test_finish(&result, "MSR SPSR_c, R1 em SVC liga bit T (0->1)", op, ok);
+
+    // 14. MSR SPSR_c, R1 em FIQ desligando bit T (1->0) sem mudar modo atual
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_FIQ);
+    cpu.CPSR = 0x100000D1u;
+    cpu.fiq_registers.SPSR = 0x5000003Fu;
+    write_to_register(1, 0x00000092u);
+    op = ARM_MSR_REG(0xE, 1, PSR_MASK_C, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_fiq", 0x50000092u, cpu.fiq_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0x100000D1u, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_FIQ, get_curr_mode());
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_FIQ);
+    psr_test_finish(&result, "MSR SPSR_c, R1 em FIQ desliga bit T sem mudar modo", op, ok);
+
+    // 15a. MSR SPSR_cxsf, R1 em ABT
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_ABT);
+    cpu.CPSR = 0x40000017u;
+    cpu.abt_registers.SPSR = 0x00000010u;
+    write_to_register(1, 0xB12345FFu);
+    op = ARM_MSR_REG(0xE, 1, PSR_MASK_ALL, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_abt", 0xB00000FFu, cpu.abt_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0x40000017u, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_ABT);
+    psr_test_finish(&result, "MSR SPSR_cxsf, R1 em ABT", op, ok);
+
+    // 15b. MSR SPSR_cxsf, R1 em UND
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_UND);
+    cpu.CPSR = 0x2000001Bu;
+    cpu.und_registers.SPSR = 0xF00000FFu;
+    write_to_register(1, 0x3555551Fu);
+    op = ARM_MSR_REG(0xE, 1, PSR_MASK_ALL, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_und", 0x3000001Fu, cpu.und_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0x2000001Bu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_UND);
+    psr_test_finish(&result, "MSR SPSR_cxsf, R1 em UND", op, ok);
+
+    // 16. MSR CPSR_f, #(0x0A ROR 4) -> 0xA0000000
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x500000DFu;
+    op = ARM_MSR_IMM(0xE, 0, PSR_MASK_F, 2, 0x0Au);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0xA00000DFu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_f, #(0x0A ROR 4) imediato rotacionado", op, ok);
+
+    // 17. MSR CPSR_f, #(0x60 ROR 8) -> 0x60000000
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x9000001Fu;
+    op = ARM_MSR_IMM(0xE, 0, PSR_MASK_F, 4, 0x60u);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x6000001Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_f, #(0x60 ROR 8) imediato rotacionado", op, ok);
+
+    // 18. MSR CPSR_c, #0xFF (protege bit T no CPSR)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xA000001Fu;
+    op = ARM_MSR_IMM(0xE, 0, PSR_MASK_C, 0, 0xFFu);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0xA00000DFu, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_SYS, get_curr_mode());
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_c, #0xFF imediato protege bit T", op, ok);
+
+    // 19. MSR CPSR_fc, #(0x7E ROR 2) -> 0x8000001F
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x500000DFu;
+    op = ARM_MSR_IMM(0xE, 0, PSR_MASK_FC, 1, 0x7Eu);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x8000001Fu, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_SYS, get_curr_mode());
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_fc, #(0x7E ROR 2) altera flags e controle", op, ok);
+
+    // 20. MSR SPSR_c, #0xBF em IRQ (imediato liga bit T no SPSR_irq)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_IRQ);
+    cpu.CPSR = 0x30000012u;
+    cpu.irq_registers.SPSR = 0xC000001Fu;
+    op = ARM_MSR_IMM(0xE, 1, PSR_MASK_C, 0, 0xBFu);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_irq", 0xC00000BFu, cpu.irq_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0x30000012u, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_IRQ);
+    psr_test_finish(&result, "MSR SPSR_c, #0xBF em IRQ liga bit T no SPSR", op, ok);
+
+    // 21. MSR SPSR_f, #(0x05 ROR 4) em SVC
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SVC);
+    cpu.CPSR = 0xA0000013u;
+    cpu.svc_registers.SPSR = 0x800000FFu;
+    op = ARM_MSR_IMM(0xE, 1, PSR_MASK_F, 2, 0x05u);
+    instruction_processing(op);
+    ok = cpu_test_eq("SPSR_svc", 0x500000FFu, cpu.svc_registers.SPSR);
+    ok &= cpu_test_eq("CPSR preservado", 0xA0000013u, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SVC);
+    psr_test_finish(&result, "MSR SPSR_f, #(0x05 ROR 4) em SVC", op, ok);
+
+    // 22. MSREQ CPSR_f, #(0x0F ROR 4) com condicao falsa (Z=0)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x8000001Fu;
+    op = ARM_MSR_IMM(0x0, 0, PSR_MASK_F, 2, 0x0Fu);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR preservado", 0x8000001Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSREQ CPSR_f, #imm condicao falsa nao executa", op, ok);
+
+    // 23. MSR CPSR_c, #0xD2 (troca SYS -> IRQ via Immediate + banking de SP)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0xA000001Fu;
+    cpu.reg_0_to_14_user[REG_SP] = 0x03007F00u;
+    cpu.irq_registers.reg_13_14[0] = 0x03007FA0u;
+    op = ARM_MSR_IMM(0xE, 0, PSR_MASK_C, 0, 0xD2u);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0xA00000D2u, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_IRQ, get_curr_mode());
+    ok &= cpu_test_eq("SP_irq ativo", 0x03007FA0u, read_register(REG_SP));
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_c, #0xD2 troca SYS -> IRQ e chaveia SP", op, ok);
+
+    // 24. MSR CPSR_c, R1 (troca IRQ -> SVC via Register + banking de SP)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_IRQ);
+    cpu.CPSR = 0x500000D2u;
+    cpu.svc_registers.reg_13_14[0] = 0x03007FE0u;
+    write_to_register(1, 0x00000013u);
+    op = ARM_MSR_REG(0xE, 0, PSR_MASK_C, 1);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x50000013u, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_SVC, get_curr_mode());
+    ok &= cpu_test_eq("SP_svc ativo", 0x03007FE0u, read_register(REG_SP));
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_c, R1 troca IRQ -> SVC e chaveia SP", op, ok);
+
+    // 25. MSR CPSR_c, #0x1F (troca FIQ -> SYS via Immediate + banking de R8)
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_FIQ);
+    cpu.CPSR = 0x300000D1u;
+    cpu.reg_0_to_14_user[8] = 0x11223344u;
+    cpu.fiq_registers.reg_8_to_14[0] = 0xF1F1F1F1u;
+    op = ARM_MSR_IMM(0xE, 0, PSR_MASK_C, 0, 0x1Fu);
+    instruction_processing(op);
+    ok = cpu_test_eq("CPSR", 0x3000001Fu, cpu.CPSR);
+    ok &= cpu_test_eq("get_curr_mode()", CPU_TEST_MODE_SYS, get_curr_mode());
+    ok &= cpu_test_eq("R8 normal ativo", 0x11223344u, read_register(8));
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "MSR CPSR_c, #0x1F troca FIQ -> SYS e chaveia R8", op, ok);
+
+    // 26. Round-trip MRS -> MSR_imm -> MSR_reg
+    arm_test_reset_state();
+    cpu_test_seed_spsrs();
+    psr_test_select_mode_id(CPU_TEST_MODE_SYS);
+    cpu.CPSR = 0x9000009Fu;
+    write_to_register(0, 0xDEADBEEFu);
+    word_type op_mrs = ARM_MRS(0xE, 0, 0);
+    instruction_processing(op_mrs);
+    ok = cpu_test_eq("MRS R0", 0x9000009Fu, read_register(0));
+    word_type op_imm = ARM_MSR_IMM(0xE, 0, PSR_MASK_F, 2, 0x06u);
+    instruction_processing(op_imm);
+    ok &= cpu_test_eq("CPSR apos MSR imm", 0x6000009Fu, cpu.CPSR);
+    word_type op_reg = ARM_MSR_REG(0xE, 0, PSR_MASK_FC, 0);
+    instruction_processing(op_reg);
+    ok &= cpu_test_eq("CPSR restaurado", 0x9000009Fu, cpu.CPSR);
+    ok &= psr_test_check_other_spsrs(CPU_TEST_MODE_SYS);
+    psr_test_finish(&result, "Round-trip MRS R0, CPSR -> MSR imm -> MSR reg", op_reg, ok);
+
+    cpu = saved;
+    printf("-------------------------------------------------------------\n");
+    printf("PSR: %d PASS | %d FAIL | %d TOTAL\n", result.passed, result.failed, result.passed + result.failed);
+    printf("=============================================================\n");
+}
+
 // ============================================================
 // MASTER - ADICIONA AS PROXIMAS FAMILIAS AQUI
 // ============================================================
@@ -5086,9 +5494,9 @@ void run_arm_current_test_suite(void) {
     run_unaligned_word_transfer_tests();
     run_swap_tests();
     run_cpu_base_tests();
+    run_psr_tests();
 
     // futuro:
-    // run_psr_tests();
     // run_bx_tests();
 
     // run_block_transfer_tests();

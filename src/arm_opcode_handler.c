@@ -21,6 +21,12 @@ bool is_bit7_up(word_type instrucao) {
 bool is_bit_20_up(word_type instrucao) {
     return (instrucao & 0b00000000000100000000000000000000)? true : false;
 }
+bool is_bit_19_up(word_type instrucao) {
+    return (instrucao & 0b00000000000010000000000000000000)? true : false;
+}
+bool is_bit_16_up(word_type instrucao) {
+    return (instrucao & 0b00000000000000010000000000000000)? true : false;
+}
 // STR & LDR: true = write new address to base | false = no write back
 bool is_bit_21_up(word_type instrucao) {
     return (instrucao & 0b00000000001000000000000000000000)? true : false;
@@ -1071,28 +1077,68 @@ void handle_SWPB(word_type instrucao) {
     }
 
     word_type new_RN_value = (temporary_RN_value | ((RM & 0x000000FF)<<(offset*8)));
-
     //printf("new_RN: 0x%x\n", new_RN_value);
     write_to_register(get_DataProcessing_RD(instrucao), valor_RN);
     write_to_memory_via_databus(RN_endereco, (byte_type)((((RM & 0x000000FF)<<(offset*8)))>>(offset*8)), 0);
 }
+
+void handle_MRS(word_type instrucao) {
+    byte_type register_nbr= get_DataProcessing_RD(instrucao);
+    (is_bit_22_up(instrucao))? write_to_register(register_nbr,get_curr_SPSR() ) : write_to_register(register_nbr,get_CPSR());
+}
+
+/*
+
+ Bits 21–12:
+
+ 10 1000 1111  -> Flags
+ 10 1001 1111  -> Flags + Control
+ 10 0001 1111  -> Control
+ 10 1111 1111  -> Todos os campos
+
+ */
+void handle_MSR_register(word_type instrucao) {
+    word_type mascara = 0;
+    word_type register_nbr = read_register(get_DataProcessing_2d_operand_register(instrucao));
+    word_type old_reg_value = (is_bit_22_up(instrucao))?  get_curr_SPSR() : get_CPSR();
+    if (is_bit_19_up(instrucao)) mascara |= 0xF0000000;
+    if (is_bit_16_up(instrucao)) mascara |= (is_bit_22_up(instrucao))? 0x000000FF : 0x000000DF;
+
+    old_reg_value = (old_reg_value & ~mascara) | (register_nbr & mascara);
+    (is_bit_22_up(instrucao))? write_to_SPSR(old_reg_value) : write_to_CPSR(old_reg_value);
+}
+
+void handle_MRS_immediate(word_type instrucao) {
+    word_type mascara = 0;
+    word_type immediate = get_DataProcessing_2d_operand_immediate(instrucao);
+    byte_type rot_value = get_DataProcessing_2d_operand_immediate_rotate_value(instrucao);
+    __asm ("ROR %b[inputiiii], %k[result]"
+        : [result] "+r" (immediate)
+        : [inputiiii] "c" (rot_value*2));
+    word_type old_reg_value = (is_bit_22_up(instrucao))?  get_curr_SPSR() : get_CPSR();
+    if (is_bit_19_up(instrucao)) mascara |= 0xF0000000;
+    if (is_bit_16_up(instrucao)) mascara |= (is_bit_22_up(instrucao))? 0x000000FF : 0x000000DF;
+    old_reg_value = (old_reg_value & ~mascara) | (immediate & mascara);
+    (is_bit_22_up(instrucao))? write_to_SPSR(old_reg_value) : write_to_CPSR(old_reg_value);
+}
+
 // TODO: Implementar os stubs restantes para fechar o ARM antes do THUMB: MRS/MSR, BX, LDM/STM, B/BL e SWI.
 byte_type arm_instruction_bus(word_type instrucao) {
     // MRS
     if ((instrucao & 0b00001111101111110000111111111111) == 0b00000001000011110000000000000000) {
-        printf("MRS\n");
+        handle_MRS(instrucao);
         return 0;
     }
 
     // MSR register
     if ((instrucao & 0b00001111101100001111111111110000) == 0b00000001001000001111000000000000) {
-        printf("MSR register\n");
+        handle_MSR_register(instrucao);
         return 0;
     }
 
     // MSR immediate
     if ((instrucao & 0b00001111101100001111000000000000) == 0b00000011001000001111000000000000) {
-        printf("MSR immediate\n");
+        handle_MRS_immediate(instrucao);
         return 0;
     }
 

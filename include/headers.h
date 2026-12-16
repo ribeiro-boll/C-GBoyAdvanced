@@ -8,6 +8,7 @@
 #include "core_cpu.h"
 #include "glossary.h"
 #include "arm_opcode_handler.h"
+#include "rom_handler.h"
 #include <stdio.h>
 
 void startup_sequence();
